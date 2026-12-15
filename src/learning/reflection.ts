@@ -120,12 +120,25 @@ export function createReflectionWorker(deps: {
         }
 
         if (settings.inferenceMode !== 'offline') {
-          const models = await deps.listCatalogModels()
+          let models: CatalogModelInfo[]
+          try {
+            models = await deps.listCatalogModels()
+          } catch {
+            deps.learning.finishJob(deps.scope, job.id, leaseOwner, {
+              status: 'deferred',
+              lastErrorCode: 'catalog_error',
+              nowMs: now(),
+            })
+            out.deferred++
+            break
+          }
+          const effectiveCanDiscloseRemote = (destination: string) =>
+            !settings.localOnlyDisclosure && deps.canDiscloseRemote(destination)
           const selection = selectReflectionModel({
             mode: settings.inferenceMode,
             customModel: settings.customModel,
             models,
-            canDiscloseRemote: deps.canDiscloseRemote,
+            canDiscloseRemote: effectiveCanDiscloseRemote,
           })
 
           if (!selection.ok) {
@@ -180,10 +193,11 @@ export function createReflectionWorker(deps: {
           }
 
           // Re-verify generation, exclusions, pause, and remote grant after async model call.
+          const latestSettings = deps.learning.getSettings(deps.scope)
           if (
             deps.learning.scopeGeneration(deps.scope) !== job.scopeGeneration ||
             deps.learning.isSourceExcluded(deps.scope, parsedPayload.source) ||
-            deps.learning.getSettings(deps.scope).paused
+            latestSettings.paused
           ) {
             deps.learning.finishJob(deps.scope, job.id, leaseOwner, {
               status: 'cancelled',
@@ -193,7 +207,7 @@ export function createReflectionWorker(deps: {
             out.cancelled++
             continue
           }
-          if (!selection.model.isApprovedLocal && !deps.canDiscloseRemote(selection.destination)) {
+          if (!selection.model.isApprovedLocal && (latestSettings.localOnlyDisclosure || !deps.canDiscloseRemote(selection.destination))) {
             deps.learning.finishJob(deps.scope, job.id, leaseOwner, {
               status: 'deferred',
               lastErrorCode: 'policy_denied',

@@ -4,6 +4,7 @@ import { DATA_CLASSES, DISCLOSURE_PURPOSES } from '../storage/grants.js'
 import { MEMORY_KINDS } from '../storage/private-memory.js'
 
 export const MAX_CONTROL_LINE_BYTES = 65_536
+export const MAX_CONTROL_RESPONSE_BYTES = 2 * 1024 * 1024
 
 export const ControlDescriptor = z.strictObject({
   protocol: z.literal(1),

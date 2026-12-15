@@ -125,7 +125,7 @@ export async function runPrivateCommand(
   ctx: TuiContext,
   command: PrivateCommand,
   signal: AbortSignal,
-  trackClient: (client: LocalControlClient | undefined) => void,
+  trackClient: (client: LocalControlClient | undefined, expectedCurrent?: LocalControlClient) => void,
 ): Promise<void> {
   const initialLoc = JSON.stringify(ctx.location)
   const client = await openControls(ctx, signal)
@@ -133,6 +133,10 @@ export async function runPrivateCommand(
     if (!signal.aborted && isSameLocation(ctx, initialLoc)) {
       ctx.ui.toast.show({ message: 'Private controls locked (local owner session required)' })
     }
+    return
+  }
+  if (signal.aborted) {
+    client.close()
     return
   }
   trackClient(client)
@@ -330,7 +334,7 @@ export async function runPrivateCommand(
       else if (outcome === 'stale') ctx.ui.toast.show({ message: 'Memory changed before confirm; retry' })
     }
   } finally {
-    trackClient(undefined)
+    trackClient(undefined, client)
     client.close()
   }
 }

@@ -106,18 +106,21 @@ export default Plugin.define({
             }
             return out
           }
-          const reflection = storage.learning
+          const learning = storage.learning
+          const reflection = learning
             ? createReflectionWorker({
-                learning: storage.learning,
+                learning,
                 scope: scope.id,
                 listCatalogModels,
-                canDiscloseRemote: (destination) => grants.canDisclose({
-                  scope: scope.id,
-                  purpose: 'reflection',
-                  destination,
-                  dataClass: 'project-fact',
-                  isApprovedLocal: false,
-                }),
+                canDiscloseRemote: (destination) =>
+                  !learning.getSettings(scope.id).localOnlyDisclosure &&
+                  grants.canDisclose({
+                    scope: scope.id,
+                    purpose: 'reflection',
+                    destination,
+                    dataClass: 'project-fact',
+                    isApprovedLocal: false,
+                  }),
                 generateText: ctx.experimental?.generate?.text
                   ? async (input) => {
                       const res = await ctx.experimental.generate.text(input, {

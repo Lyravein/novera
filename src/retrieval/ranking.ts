@@ -6,6 +6,7 @@ export type CandidateInput = {
   scopeKind: 'project' | 'global'
   scope: string
   item: PrivateMemoryItem
+  rankIndex?: number
 }
 
 export type RankedCandidate = CandidateInput & {
@@ -45,7 +46,8 @@ export function rankMemoryCandidates(
     const overlapScore = hits / uniqueTerms.length
     if (overlapScore === 0) continue
 
-    const bm25Score = 1 / (1 + idx * 0.35)
+    const pos = entry.rankIndex ?? idx
+    const bm25Score = 1 / (1 + pos * 0.35)
     const scopeBase = entry.scopeKind === 'project' ? 1.0 : 0.75
     const scopeOriginScore = Math.min(1.0, scopeBase + (entry.item.origin === 'explicit-user' ? 0.1 : 0))
     const kScore = kindWeight(entry.item.kind)

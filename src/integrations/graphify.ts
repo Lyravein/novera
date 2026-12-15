@@ -48,12 +48,14 @@ function loadGraph(worktree: string): CachedGraph | undefined {
     return undefined
   }
   if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_GRAPH_BYTES) {
-    return {
+    const invalidEntry: CachedGraph = {
       mtimeMs: stat.mtimeMs,
       size: stat.size,
       status: { available: false, reason: 'invalid', nodeCount: 0, edgeCount: 0, communityCount: 0 },
       nodes: [],
     }
+    cache.set(graphFile, invalidEntry)
+    return invalidEntry
   }
   const hit = cache.get(graphFile)
   if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
@@ -130,12 +132,14 @@ function loadGraph(worktree: string): CachedGraph | undefined {
     cache.set(graphFile, entry)
     return entry
   } catch {
-    return {
+    const invalidEntry: CachedGraph = {
       mtimeMs: stat.mtimeMs,
       size: stat.size,
       status: { available: false, reason: 'invalid', nodeCount: 0, edgeCount: 0, communityCount: 0 },
       nodes: [],
     }
+    cache.set(graphFile, invalidEntry)
+    return invalidEntry
   }
 }
 
@@ -186,7 +190,7 @@ export function queryGraphifySummary(
     const checked = validateMemoryBody(line)
     if (!checked.ok) continue
     const nextLen = total + (lines.length > 0 ? 1 : 0) + line.length
-    if (nextLen > maxChars) break
+    if (nextLen > maxChars) continue
     lines.push(line)
     total = nextLen
   }

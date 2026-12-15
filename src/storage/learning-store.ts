@@ -591,6 +591,14 @@ export function createLearningStore(db: Database) {
   function claimNextJob(scope: string, leaseOwner: string, leaseMs: number, nowMs = Date.now()): LearningJobRecord | undefined {
     assertScope(scope)
     return db.transaction(() => {
+      db.run(
+        `UPDATE learning_jobs
+         SET status='failed', lease_owner=NULL, lease_expires_at=NULL,
+             last_error_code=COALESCE(last_error_code, 'max_attempts_exceeded'), updated_at=?
+         WHERE scope=? AND attempts >= max_attempts
+           AND (status='deferred' OR (status='leased' AND lease_expires_at <= ?))`,
+        [nowMs, scope, nowMs],
+      )
       const candidate = db.query<JobRow, [string, number]>(
         `SELECT * FROM learning_jobs
          WHERE scope=? AND attempts < max_attempts
@@ -620,9 +628,10 @@ export function createLearningStore(db: Database) {
     const nowMs = update.nowMs ?? Date.now()
     const res = db.run(
       `UPDATE learning_jobs
-       SET status=?, lease_owner=NULL, lease_expires_at=NULL, last_error_code=?, updated_at=?
+       SET status=CASE WHEN ?='deferred' AND attempts >= max_attempts THEN 'failed' ELSE ? END,
+           lease_owner=NULL, lease_expires_at=NULL, last_error_code=?, updated_at=?
        WHERE scope=? AND id=? AND lease_owner=?`,
-      [update.status, update.lastErrorCode ?? null, nowMs, scope, jobId, leaseOwner],
+      [update.status, update.status, update.lastErrorCode ?? null, nowMs, scope, jobId, leaseOwner],
     )
     return res.changes > 0
   }
@@ -670,21 +679,42 @@ export function createLearningStore(db: Database) {
       [scope, scope],
     )
     for (const { procedure_id } of affected) {
-      const counts = db.query<{ vt: number }, [string, string]>(
-        "SELECT count(DISTINCT CASE WHEN outcome='verified' THEN task_key END) AS vt FROM procedure_evidence WHERE scope=? AND procedure_id=?",
+      const current = getProcedure(scope, procedure_id)
+      if (!current) continue
+      const counts = db.query<{ vt: number; rs: number; rf: number }, [string, string]>(
+        `SELECT
+          count(DISTINCT CASE WHEN outcome='verified' THEN task_key END) AS vt,
+          coalesce(sum(CASE WHEN outcome='verified' THEN 1 ELSE 0 END), 0) AS rs,
+          coalesce(sum(CASE WHEN outcome='failed' THEN 1 ELSE 0 END), 0) AS rf
+         FROM procedure_evidence WHERE scope=? AND procedure_id=?`,
       ).get(scope, procedure_id)
       const vt = counts?.vt ?? 0
+      const rs = counts?.rs ?? 0
+      const rf = counts?.rf ?? 0
+
+      let status = current.status
+      let confidence = current.confidence
       if (vt === 0) {
-        db.run(
-          "UPDATE procedures SET status='invalidated', verified_tasks=0, confidence=0.1, updated_at=? WHERE scope=? AND id=?",
-          [nowMs, scope, procedure_id],
-        )
-      } else {
-        db.run(
-          "UPDATE procedures SET verified_tasks=?, status=CASE WHEN ?<2 AND status='active' THEN 'candidate' ELSE status END, updated_at=? WHERE scope=? AND id=?",
-          [vt, vt, nowMs, scope, procedure_id],
-        )
+        status = 'invalidated'
+        confidence = 0.1
+      } else if (status !== 'invalidated' && status !== 'archived') {
+        if (vt < 2 && status === 'active') {
+          status = 'candidate'
+        }
+        if ((status === 'candidate' && rf >= 1) || rf >= 2 || rf >= vt) {
+          status = 'invalidated'
+          confidence = 0.1
+        } else {
+          confidence = vt >= 2 ? Math.min(0.95, Number((0.55 + 0.15 * vt).toFixed(2))) : 0.55
+        }
       }
+
+      db.run(
+        `UPDATE procedures
+         SET status=?, confidence=?, verified_tasks=?, reuse_successes=?, reuse_failures=?, updated_at=?
+         WHERE scope=? AND id=?`,
+        [status, confidence, vt, rs, rf, nowMs, scope, procedure_id],
+      )
     }
   }
 

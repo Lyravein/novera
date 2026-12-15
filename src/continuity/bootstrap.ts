@@ -139,7 +139,7 @@ export function createBootstrapRunner(deps: {
     | 'recordSessionBatchProgress'
   >
   memory: ReturnType<typeof scopedMemory>
-  privateStore: Pick<PrivateMemoryStore, 'nextFactRevision'>
+  privateStore: Pick<PrivateMemoryStore, 'nextFactRevision'> & Partial<Pick<PrivateMemoryStore, 'getByFact'>>
   listSessions: (input: { limit: number; order: 'desc'; cursor?: string }) => Promise<{
     data: Array<SessionInfoLike>
     cursor?: { next?: string | null }
@@ -218,6 +218,7 @@ export function createBootstrapRunner(deps: {
 
       let allOlderThanWindow = page.data.length > 0
       let pausedMidBatch = false
+      const seenFacts = new Set<string>()
 
       for (const session of page.data) {
         const current = deps.continuity.getImportCursor(deps.scope.id, deps.scope.directory)
@@ -254,8 +255,17 @@ export function createBootstrapRunner(deps: {
         const commands = extractVerifiedCommandsFromSession(session, messages, current)
         let importedForSession = 0
 
-        for (const cmd of commands) {
-          const facts = extractVerifiedProjectFacts(cmd.command)
+        for (let i = commands.length - 1; i >= 0; i--) {
+          const cmd = commands[i]
+          const extracted = extractVerifiedProjectFacts(cmd.command)
+          const facts: Record<string, string> = {}
+          for (const [name, value] of Object.entries(extracted)) {
+            if (typeof value !== 'string') continue
+            if (seenFacts.has(name)) continue
+            if (deps.privateStore.getByFact?.(deps.scope.id, name)) continue
+            if (deps.continuity.hasObservationOrExclusion(deps.scope.id, `fact:${name}`)) continue
+            facts[name] = value
+          }
           const factNames = Object.keys(facts)
           if (factNames.length === 0) continue
 
@@ -275,8 +285,8 @@ export function createBootstrapRunner(deps: {
             revision,
             facts,
           })
-          if (commit) {
-            commit()
+          if (commit && commit() !== false) {
+            for (const name of factNames) seenFacts.add(name)
             importedForSession += factNames.length
           }
         }

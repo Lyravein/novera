@@ -233,15 +233,17 @@ export async function attachLifecycleHooks(deps: {
         )
       }
       if (learning && (await ownsSession(event.sessionID))) {
-        observeCommandOutcome({
-          learning,
-          scope: scope.id,
-          worktree: scope.directory,
-          taskKey: event.sessionID,
-          source: deterministicUuid('tool', `${event.sessionID}:${event.id}`),
-          command,
-          succeeded,
-        })
+        privateStore.runImmediate(() =>
+          observeCommandOutcome({
+            learning,
+            scope: scope.id,
+            worktree: scope.directory,
+            taskKey: event.sessionID,
+            source: deterministicUuid('tool', `${event.sessionID}:${event.id}`),
+            command,
+            succeeded,
+          }),
+        )
       }
     } catch {
       // Never fail tool execution on observation errors.
@@ -282,15 +284,17 @@ export async function attachLifecycleHooks(deps: {
                 )
               }
               if (learning && (await ownsSession(ev.data.sessionID))) {
-                observeCommandOutcome({
-                  learning,
-                  scope: scope.id,
-                  worktree: scope.directory,
-                  taskKey: ev.data.sessionID,
-                  source: deterministicUuid('shell', `${ev.data.sessionID}:${ev.data.shell.id}`),
-                  command: ev.data.shell.command,
-                  succeeded,
-                })
+                privateStore.runImmediate(() =>
+                  observeCommandOutcome({
+                    learning,
+                    scope: scope.id,
+                    worktree: scope.directory,
+                    taskKey: ev.data.sessionID,
+                    source: deterministicUuid('shell', `${ev.data.sessionID}:${ev.data.shell.id}`),
+                    command: ev.data.shell.command,
+                    succeeded,
+                  }),
+                )
               }
             }
           } else if (ev.type === 'session.execution.started') {
@@ -328,18 +332,25 @@ export async function attachLifecycleHooks(deps: {
             stagedCompactions.delete(ev.data.sessionID)
             if (continuity && (await ownsSession(ev.data.sessionID))) {
               const tracked = sessionTrack.get(ev.data.sessionID)
+              const existing = continuity.getCheckpointBySession(scope.id, scope.directory, ev.data.sessionID)
               const summaryText = typeof ev.data.text === 'string'
                 ? ev.data.text.replace(/\s+/g, ' ').trim().slice(0, 320)
                 : ''
               const draft = buildAutomatedCheckpointDraft({
                 status: 'compacted',
-                goal: staged?.goal ?? tracked?.goal,
-                currentState: summaryText || staged?.currentState || 'Session compacted',
-                completedWork: staged?.completedWork ?? tracked?.tools.map((t) => `Used tool: ${t}`),
-                memoryRefs: staged?.memoryRefs ?? activeFactKeys(),
+                goal: existing?.goal ?? staged?.goal ?? tracked?.goal,
+                currentState: summaryText || staged?.currentState || existing?.currentState || 'Session compacted',
+                completedWork: existing?.completedWork.length
+                  ? existing.completedWork
+                  : (staged?.completedWork ?? tracked?.tools.map((t) => `Used tool: ${t}`)),
+                decisions: existing?.decisions,
+                blockers: existing?.blockers,
+                openTasks: existing?.openTasks,
+                nextSteps: existing?.nextSteps,
+                memoryRefs: staged?.memoryRefs ?? existing?.memoryRefs ?? activeFactKeys(),
                 modelId: ev.data.model
                   ? `${ev.data.model.providerID}/${ev.data.model.id}`
-                  : (staged?.modelId ?? tracked?.modelId),
+                  : (staged?.modelId ?? tracked?.modelId ?? existing?.modelId),
               })
               privateStore.runImmediate(() =>
                 continuity.upsertCheckpoint({

@@ -3,8 +3,9 @@ import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 import { controlRuntimeDir, descriptorPath } from './paths.js'
-import { ControlDescriptor, ControlResponse, MAX_CONTROL_LINE_BYTES, type ControlRequest } from './protocol.js'
+import { ControlDescriptor, ControlResponse, MAX_CONTROL_RESPONSE_BYTES, type ControlRequest } from './protocol.js'
 
 export type ServerIdentityInfo = {
   pid?: number
@@ -115,6 +116,7 @@ export async function connectLocalControl(options: {
     })
 
     const inflight = new Map<string, (response: ControlResponse) => void>()
+    const decoder = new StringDecoder('utf8')
     let buffer = ''
 
     const failAll = () => {
@@ -125,24 +127,27 @@ export async function connectLocalControl(options: {
     }
 
     socket.on('data', (chunk) => {
-      buffer += chunk.toString('utf8')
-      if (Buffer.byteLength(buffer) > MAX_CONTROL_LINE_BYTES) {
-        socket.destroy()
-        return
-      }
+      buffer += decoder.write(chunk)
       let newline = buffer.indexOf('\n')
       while (newline !== -1) {
-        const line = buffer.slice(0, newline).trim()
+        const rawLine = buffer.slice(0, newline)
         buffer = buffer.slice(newline + 1)
+        if (Buffer.byteLength(rawLine, 'utf8') > MAX_CONTROL_RESPONSE_BYTES) {
+          socket.destroy()
+          return
+        }
+        const line = rawLine.trim()
         if (line) {
           try {
             const parsedRes = ControlResponse.safeParse(JSON.parse(line))
-            if (parsedRes.success) {
-              const resolver = inflight.get(parsedRes.data.id)
-              if (resolver) {
-                inflight.delete(parsedRes.data.id)
-                resolver(parsedRes.data)
-              }
+            if (!parsedRes.success) {
+              socket.destroy()
+              return
+            }
+            const resolver = inflight.get(parsedRes.data.id)
+            if (resolver) {
+              inflight.delete(parsedRes.data.id)
+              resolver(parsedRes.data)
             }
           } catch {
             socket.destroy()
@@ -151,13 +156,19 @@ export async function connectLocalControl(options: {
         }
         newline = buffer.indexOf('\n')
       }
+      if (Buffer.byteLength(buffer, 'utf8') > MAX_CONTROL_RESPONSE_BYTES) {
+        socket.destroy()
+      }
     })
     socket.on('close', failAll)
     socket.on('error', failAll)
 
     return {
       async request<T = unknown>(op: ControlRequest['op'], payload: unknown, signal?: AbortSignal) {
-        if (socket.destroyed || signal?.aborted) {
+        const reqSignal = signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(15_000)])
+          : AbortSignal.timeout(15_000)
+        if (socket.destroyed || reqSignal.aborted) {
           return { ok: false as const, code: 'unavailable' as const }
         }
         const id = randomUUID()
@@ -168,9 +179,9 @@ export async function connectLocalControl(options: {
             inflight.delete(id)
             resolve({ ok: false, code: 'unavailable' })
           }
-          signal?.addEventListener('abort', onAbort, { once: true })
+          reqSignal.addEventListener('abort', onAbort, { once: true })
           inflight.set(id, (res) => {
-            signal?.removeEventListener('abort', onAbort)
+            reqSignal.removeEventListener('abort', onAbort)
             if (res.ok) resolve({ ok: true, data: res.data as T })
             else resolve({ ok: false, code: res.code })
           })

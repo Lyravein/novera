@@ -81,4 +81,7 @@ test('zip reader rejects zip-slip, duplicates, CRC corruption, truncation, trail
   eocd.writeUInt32LE(central.length, 12)
   eocd.writeUInt32LE(cdOffset, 16)
   assert.throws(() => readZip(Buffer.concat([local, deflatedHuge, central, eocd])))
+
+  // writeZip enforces MAX_ENTRY_BYTES
+  assert.throws(() => writeZip([{ name: 'too-big.bin', data: Buffer.alloc(MAX_ENTRY_BYTES + 1) }]))
 })

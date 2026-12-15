@@ -7,7 +7,7 @@ const SENSITIVE_PATTERNS: readonly RegExp[] = [
   /\bBasic\s+[A-Za-z0-9+/=]{8,}/i,
   /\b(?:sk-[A-Za-z0-9_-]{12,}|sk_(?:live|test)_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|npm_[A-Za-z0-9]{16,})\b/,
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/,
-  /(?:^|[\s;])(?:[A-Z0-9_]*(?:API_KEY|SECRET|PASSWORD|PASSWD|TOKEN|PRIVATE_KEY|ACCESS_KEY|CLIENT_SECRET|DATABASE_URL|DB_PASS)[A-Z0-9_]*)\s*[:=]\s*\S+/i,
+  /(?:^|[\s;,{["'`])(?:[A-Z0-9_]*(?:API_KEY|SECRET|PASSWORD|PASSWD|TOKEN|PRIVATE_KEY|ACCESS_KEY|CLIENT_SECRET|DATABASE_URL|DB_PASS)[A-Z0-9_]*)["'`]?\s*[:=]\s*["'`]?\S+/i,
   /[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@[^\s]+/i,
   /\b\d{3}-\d{2}-\d{4}\b/,
 ]

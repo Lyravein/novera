@@ -9,8 +9,8 @@ import type { PrivateMemoryItem, PrivateMemoryStore } from '../storage/private-m
 import { GLOBAL_SCOPE } from '../storage/scope.js'
 import type { SkillStore } from '../storage/skill-store.js'
 import { computeContextBudget } from './budget.js'
-import { selectProactiveLines } from './proactive.js'
-import { buildSearchTerms, formatReferenceBlock } from './query.js'
+import { pickProactiveCandidate, type ProactiveCandidate } from './proactive.js'
+import { buildSearchTerms, formatReferenceBlock, REFERENCE_OVERHEAD_CHARS, sanitizeReferenceLine } from './query.js'
 import { rankMemoryCandidates } from './ranking.js'
 
 function dataClassFor(scopeKind: 'project' | 'global', item: PrivateMemoryItem): DataClass {
@@ -138,12 +138,12 @@ export function createContextRetriever(deps: {
       ? deps.privateStore.searchTerms(GLOBAL_SCOPE, terms, { limit: Math.min(4, budget.maxItems) })
       : []
 
-    const candidates: Array<{ scopeKind: 'project' | 'global'; scope: string; item: PrivateMemoryItem }> = []
-    for (const item of projHits) {
-      candidates.push({ scopeKind: 'project', scope: input.projectScope, item })
+    const candidates: Array<{ scopeKind: 'project' | 'global'; scope: string; item: PrivateMemoryItem; rankIndex: number }> = []
+    for (let i = 0; i < projHits.length; i++) {
+      candidates.push({ scopeKind: 'project', scope: input.projectScope, item: projHits[i], rankIndex: i })
     }
-    for (const item of globHits) {
-      candidates.push({ scopeKind: 'global', scope: GLOBAL_SCOPE, item })
+    for (let i = 0; i < globHits.length; i++) {
+      candidates.push({ scopeKind: 'global', scope: GLOBAL_SCOPE, item: globHits[i], rankIndex: i })
     }
 
     const ranked = rankMemoryCandidates(candidates, terms, input.nowMs)
@@ -163,6 +163,7 @@ export function createContextRetriever(deps: {
     let hasHandoff = false
     let hasSuggestion = false
     let hasGraphify = false
+    let pendingProactive: ProactiveCandidate | undefined
     if (selectedCheckpoint) {
       const activeFacts = new Set(
         deps.privateStore.list(input.projectScope, { limit: 50, offset: 0 }).items.map((item) => item.fact),
@@ -194,17 +195,18 @@ export function createContextRetriever(deps: {
       })
     ) {
       const usedChars = handoffLines.reduce((acc, line) => acc + line.length + 1, 0)
-      const proactiveCap = Math.min(360, Math.max(0, Math.floor(budget.maxChars * 0.4) - usedChars))
-      const proactive = selectProactiveLines({
+      const remainingForBlock = Math.max(0, budget.maxChars - REFERENCE_OVERHEAD_CHARS - usedChars - 1)
+      const proactiveCap = Math.min(360, remainingForBlock, Math.max(0, Math.floor(budget.maxChars * 0.4) - usedChars))
+      pendingProactive = pickProactiveCandidate({
         learning: deps.learning,
         scope: input.projectScope,
         taskKey: input.sessionId,
         queryTerms: terms,
         maxChars: proactiveCap,
-        nowMs: input.nowMs,
       })
-      if (proactive.length > 0) hasSuggestion = true
-      handoffLines = [...handoffLines, ...proactive]
+      if (pendingProactive) {
+        handoffLines = [...handoffLines, pendingProactive.line]
+      }
     }
 
     if (
@@ -323,6 +325,10 @@ export function createContextRetriever(deps: {
         hasGraphify: false,
       }, input.nowMs)
       return undefined
+    }
+    if (pendingProactive && block && input.sessionId && block.includes(sanitizeReferenceLine(pendingProactive.line))) {
+      hasSuggestion = true
+      deps.learning?.recordProactiveNotice(input.projectScope, input.sessionId, pendingProactive.noticeKey, input.nowMs)
     }
     recordSample(input.projectScope, startMs, {
       injected: Boolean(block),

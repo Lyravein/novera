@@ -147,6 +147,12 @@ export function previewSkillAction(deps: {
   if (action.type === 'skill.rollback') {
     const sk = skills.getSkillBySkillId(resolvedScope, action.skillId)
     if (!sk || sk.status !== 'active') return { ok: false, code: 'unavailable' }
+    if (action.targetVersion !== undefined) {
+      const target = skills.getSkillVersion(resolvedScope, sk.id, action.targetVersion)
+      if (!target || target.version === sk.activeVersion || target.status !== 'superseded') {
+        return { ok: false, code: 'invalid' }
+      }
+    }
     return {
       ok: true,
       normalizedAction: action,
@@ -169,6 +175,10 @@ export function previewSkillAction(deps: {
   if (action.type === 'skill.evaluate') {
     const sk = skills.getSkillBySkillId(resolvedScope, action.skillId)
     if (!sk) return { ok: false, code: 'unavailable' }
+    const targetVer = action.version ?? sk.activeVersion ?? sk.latestVersion?.version
+    if (!targetVer || !skills.getSkillVersion(resolvedScope, sk.id, targetVer)) {
+      return { ok: false, code: 'invalid' }
+    }
     const noteCheck = validateMemoryBody(action.note)
     if (!noteCheck.ok) return { ok: false, code: noteCheck.reason === 'sensitive' ? 'rejected' : 'invalid' }
     return {

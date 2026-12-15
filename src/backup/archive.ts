@@ -8,6 +8,8 @@ import { MEMORY_KINDS, type MemoryKind } from '../storage/private-memory.js'
 import { MAX_ARCHIVE_BYTES, readZip, writeZip } from './zip.js'
 
 export const ArchiveFilename = z.string().regex(/^[a-zA-Z0-9._-]{1,120}\.zip$/)
+const MAX_ARCHIVE_JSONL_LINES = 10_000
+const MAX_ARCHIVE_PROJECTS = 16
 
 const ArchiveManifest = z.strictObject({
   archiveVersion: z.literal(1),
@@ -172,6 +174,12 @@ export function exportScopeToZip(
   nowMs = Date.now(),
 ): { archiveName: string; archiveSha256: string; counts: { memories: number; evidence: number; projects: number } } {
   const { memories, projects } = backupStore.exportScope(scope)
+  if (projects.length > MAX_ARCHIVE_PROJECTS) {
+    throw new Error('Too many projects for backup archive')
+  }
+  if (memories.length > MAX_ARCHIVE_JSONL_LINES) {
+    throw new Error('Too many memories for backup archive')
+  }
   for (const item of memories) {
     const checked = validateMemoryBody(item.body)
     if (!checked.ok) {
@@ -184,6 +192,9 @@ export function exportScopeToZip(
     for (const ref of item.sources) {
       evidenceLines.push({ fact: item.fact, source: ref.source, task: ref.task })
     }
+  }
+  if (evidenceLines.length > MAX_ARCHIVE_JSONL_LINES) {
+    throw new Error('Too many evidence lines for backup archive')
   }
 
   const counts = {
@@ -256,7 +267,7 @@ function parseJsonl<T>(buf: Buffer, schema: z.ZodType<T>): T[] {
   const text = buf.toString('utf8')
   if (!text.trim()) return []
   const lines = text.split('\n').filter((line) => line.trim().length > 0)
-  if (lines.length > 10_000) throw new Error('Too many archive lines')
+  if (lines.length > MAX_ARCHIVE_JSONL_LINES) throw new Error('Too many archive lines')
   return lines.map((line) => schema.parse(JSON.parse(line)))
 }
 
@@ -306,7 +317,7 @@ export function stageRestoreArchive(
     }
 
     manifest = ArchiveManifest.parse(JSON.parse(entries.get('manifest.json')!.toString('utf8')))
-    projects = z.array(ArchiveProjectLine).max(16).parse(JSON.parse(entries.get('projects/projects.json')!.toString('utf8')))
+    projects = z.array(ArchiveProjectLine).max(MAX_ARCHIVE_PROJECTS).parse(JSON.parse(entries.get('projects/projects.json')!.toString('utf8')))
     records = parseJsonl(entries.get('memory/memories.jsonl')!, ArchiveMemoryLine)
     evidenceLines = parseJsonl(entries.get('learning/evidence.jsonl')!, ArchiveEvidenceLine)
 

@@ -2,6 +2,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { chmodSync, closeSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
 import { hostname } from 'node:os'
+import { StringDecoder } from 'node:string_decoder'
 import type { ApprovalService, TrustedViewer } from '../privacy/approvals.js'
 import { controlRuntimeDir, descriptorPath, pruneStaleDescriptors, socketPath } from './paths.js'
 import { ControlRequest, MAX_CONTROL_LINE_BYTES, type ControlResponse } from './protocol.js'
@@ -169,23 +170,31 @@ export async function startLocalControlServer(deps: {
     deps.approvals.registerChannel(connChannelId)
 
     let buffer = ''
+    const decoder = new StringDecoder('utf8')
     const cleanupSocket = () => {
       sockets.delete(socket)
       deps.approvals.revokeChannel(connChannelId)
     }
 
     socket.on('data', (chunk) => {
-      buffer += chunk.toString('utf8')
-      if (Buffer.byteLength(buffer) > MAX_CONTROL_LINE_BYTES) {
-        socket.destroy()
-        return
-      }
+      buffer += decoder.write(chunk)
       let newline = buffer.indexOf('\n')
       while (newline !== -1) {
-        const line = buffer.slice(0, newline).trim()
+        const rawLine = buffer.slice(0, newline)
         buffer = buffer.slice(newline + 1)
-        if (line) handleRequest(socket, viewer, line)
+        if (Buffer.byteLength(rawLine, 'utf8') > MAX_CONTROL_LINE_BYTES) {
+          socket.destroy()
+          return
+        }
+        const line = rawLine.trim()
+        if (line) {
+          handleRequest(socket, viewer, line)
+          if (socket.destroyed) return
+        }
         newline = buffer.indexOf('\n')
+      }
+      if (Buffer.byteLength(buffer, 'utf8') > MAX_CONTROL_LINE_BYTES) {
+        socket.destroy()
       }
     })
     socket.on('close', cleanupSocket)

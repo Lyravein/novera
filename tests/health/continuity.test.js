@@ -225,3 +225,114 @@ test('createBootstrapRunner enforces 30d window, worktree isolation, deduplicati
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('createBootstrapRunner does not overwrite live or newer facts and respects commit() === false', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'novera-boot-order-'))
+  try {
+    const wtMain = realpathSync(root)
+    const nowMs = 1_750_000_000_000
+    const seen = new Set()
+    const obsAndExcl = new Set(['fact:manager'])
+    const committed = []
+    const liveFacts = new Map([['runner', { fact: 'runner', body: 'runner: pytest' }]])
+    let cursorState = null
+    let allowCommit = true
+
+    const continuity = {
+      getImportCursor: () => cursorState,
+      initImportCursor: (input) => {
+        cursorState = {
+          scope: input.scope,
+          worktree: input.worktree,
+          mode: input.mode,
+          windowStart: input.windowStart,
+          windowEnd: input.windowEnd,
+          nextCursor: null,
+          status: 'idle',
+          processedSessions: 0,
+          skippedSessions: 0,
+          importedFacts: 0,
+          lastSessionId: null,
+          updatedAt: input.nowMs ?? nowMs,
+        }
+        return cursorState
+      },
+      setImportStatus: (_s, _w, status) => {
+        if (cursorState) cursorState = { ...cursorState, status }
+        return cursorState
+      },
+      isSessionSeen: (_s, id) => seen.has(id),
+      hasObservationOrExclusion: (_s, src) => obsAndExcl.has(src),
+      recordSessionBatchProgress: (input) => {
+        if (input.sessionId && input.outcome && !seen.has(input.sessionId)) {
+          seen.add(input.sessionId)
+          if (input.outcome === 'processed') cursorState.processedSessions += 1
+        }
+        cursorState.importedFacts += input.importedFactsDelta ?? 0
+        if (input.nextCursor !== undefined) cursorState.nextCursor = input.nextCursor
+        if (input.status !== undefined) cursorState.status = input.status
+        return cursorState
+      },
+    }
+
+    const runner = createBootstrapRunner({
+      scope: {
+        id: '11111111-1111-4111-8111-111111111111',
+        hostProjectId: 'proj-1',
+        canonicalRoot: wtMain,
+        directory: wtMain,
+      },
+      continuity,
+      memory: () => ({
+        prepare: (entry) => () => {
+          if (!allowCommit) return false
+          committed.push(entry)
+          return true
+        },
+      }),
+      privateStore: {
+        nextFactRevision: () => 1,
+        getByFact: (_s, fact) => liveFacts.get(fact),
+      },
+      listSessions: async () => ({
+        data: [
+          { id: 's-new', location: { directory: wtMain }, time: { updated: nowMs - 100 } },
+          { id: 's-old', location: { directory: wtMain }, time: { updated: nowMs - 2000 } },
+        ],
+        cursor: { next: null },
+      }),
+      getSessionContext: async (id) => {
+        if (id === 's-new') {
+          return [
+            { type: 'shell', shellID: 'sh-live', command: 'pnpm vitest', status: 'exited', exit: 0, time: { completed: nowMs - 100 } },
+          ]
+        }
+        return [
+          { type: 'shell', shellID: 'sh-old', command: 'npm jest', status: 'exited', exit: 0, time: { completed: nowMs - 2000 } },
+        ]
+      },
+      isBusy: () => false,
+      now: () => nowMs,
+    })
+
+    runner.startImport('recent')
+    // When commit() returns false, importedInBatch stays 0
+    allowCommit = false
+    // Clear liveFacts for a moment? No: runner and manager are already blocked, so let's test commit() === false with a non-blocked fact
+    liveFacts.clear()
+    obsAndExcl.clear()
+    const failedCommit = await runner.runBatch({ maxSessions: 1 })
+    assert.equal(failedCommit.importedInBatch, 0)
+    assert.equal(committed.length, 0)
+
+    // Now test live fact + fact:<name> exclusion protection on s-old
+    liveFacts.set('runner', { fact: 'runner', body: 'runner: pytest' })
+    obsAndExcl.add('fact:manager')
+    allowCommit = true
+    const secondRun = await runner.runBatch({ maxSessions: 5 })
+    assert.equal(secondRun.importedInBatch, 0)
+    assert.equal(committed.length, 0)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

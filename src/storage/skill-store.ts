@@ -449,6 +449,16 @@ export function createSkillStore(db: Database) {
     if (!skill) return undefined
 
     const currentActive = skill.activeVersion
+    const candidates = listSkillVersions(scope, skill.id).filter(
+      (v) =>
+        v.version !== currentActive &&
+        v.status === 'superseded' &&
+        (targetVersion === undefined || v.version === targetVersion),
+    )
+    if (targetVersion !== undefined && candidates.length === 0) {
+      return undefined
+    }
+
     if (currentActive !== null) {
       db.run(
         "UPDATE skill_versions SET status='rolled_back' WHERE scope=? AND skill_row_id=? AND version=?",
@@ -456,12 +466,6 @@ export function createSkillStore(db: Database) {
       )
     }
 
-    const candidates = listSkillVersions(scope, skill.id).filter(
-      (v) =>
-        v.version !== currentActive &&
-        v.status === 'superseded' &&
-        (targetVersion === undefined || v.version === targetVersion),
-    )
     const fallback = candidates[0]
     if (fallback) {
       db.run(
@@ -523,7 +527,9 @@ export function createSkillStore(db: Database) {
     const skill = getSkillBySkillId(input.scope, input.skillId)
     if (!skill) throw new Error('Skill not found')
     const targetVer = input.version ?? skill.activeVersion ?? skill.latestVersion?.version
-    if (!targetVer) throw new Error('Skill version not found')
+    if (!targetVer || !getSkillVersion(input.scope, skill.id, targetVer)) {
+      throw new Error('Skill version not found')
+    }
 
     const res = db.run(
       `INSERT OR IGNORE INTO skill_evaluations(id, scope, skill_row_id, version, source, outcome, note, created_at)
@@ -643,13 +649,20 @@ export function createSkillStore(db: Database) {
     const invalidatedProcs = new Set(
       db.query<{ id: string }, [string]>("SELECT id FROM procedures WHERE scope=? AND status='invalidated'").all(scope).map((r) => r.id),
     )
+    const nonDisabledSkills = db.query<SkillRow, [string]>(
+      "SELECT * FROM skills WHERE scope=? AND status IN ('draft','active')",
+    ).all(scope)
     let changed = false
-    for (const skill of listSkills(scope, { includeDisabled: false, limit: 50 })) {
-      const ver = skill.activeContent
-      const hasExcludedRef = ver ? ver.evidenceRefs.some((ref) => excluded.has(ref)) : false
-      const hasInvalidProc = skill.sourceProcedureId ? invalidatedProcs.has(skill.sourceProcedureId) : false
+    for (const skill of nonDisabledSkills) {
+      const versions = db.query<SkillVersionRow, [string, string]>(
+        "SELECT * FROM skill_versions WHERE scope=? AND skill_row_id=? AND status IN ('draft','active')",
+      ).all(scope, skill.id)
+      const hasExcludedRef = versions.some((v) =>
+        parseJsonList(v.evidence_refs).some((ref) => excluded.has(ref)),
+      )
+      const hasInvalidProc = skill.source_procedure_id ? invalidatedProcs.has(skill.source_procedure_id) : false
       if (hasExcludedRef || hasInvalidProc) {
-        disableSkill(scope, skill.skillId, nowMs)
+        disableSkill(scope, skill.skill_id, nowMs)
         changed = true
       }
     }

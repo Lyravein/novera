@@ -112,7 +112,13 @@ export default Plugin.define({
             ctx,
             command as PrivateCommand,
             signal,
-            (c) => { activeClient = c },
+            (c, expectedCurrent) => {
+              if (c === undefined) {
+                if (!expectedCurrent || activeClient === expectedCurrent) activeClient = undefined
+              } else {
+                activeClient = c
+              }
+            },
           )
         } finally {
           if (pending === request) pending = undefined

@@ -87,13 +87,15 @@ export function tokenSimilarity(a: string, b: string): number {
 }
 
 export function renderSkillMarkdown(draft: ValidatedSkillDraft): string {
+  const safeName = draft.name.replace(/[\r\n]+/g, ' ').trim()
+  const safeDesc = draft.description.replace(/[\r\n]+/g, ' ').trim()
   return [
     '---',
-    `name: ${draft.name}`,
-    `description: ${draft.description}`,
+    `name: ${JSON.stringify(safeName)}`,
+    `description: ${JSON.stringify(safeDesc)}`,
     '---',
     '',
-    `# ${draft.name}`,
+    `# ${safeName}`,
     '',
     '## Trigger',
     draft.triggerText,
@@ -122,9 +124,11 @@ export function renderSkillMarkdown(draft: ValidatedSkillDraft): string {
 function validateTextField(
   raw: unknown,
   maxLen: number,
+  singleLine = false,
 ): { ok: true; value: string } | { ok: false; code: 'invalid' | 'rejected'; reason: string } {
   if (typeof raw !== 'string') return { ok: false, code: 'invalid', reason: 'invalid_type' }
-  const trimmed = raw.trim()
+  const normalized = singleLine ? raw.replace(/[\r\n]+/g, ' ') : raw
+  const trimmed = normalized.trim()
   if (!trimmed || trimmed.length > maxLen) return { ok: false, code: 'invalid', reason: 'invalid_length' }
   const checked = validateMemoryBody(trimmed)
   if (!checked.ok) {
@@ -186,9 +190,9 @@ export function validateSkillDraft(
     return { ok: false, code: 'rejected', reason: 'invalid_skill_id' }
   }
 
-  const name = validateTextField(input.name, 80)
+  const name = validateTextField(input.name, 80, true)
   if (!name.ok) return name
-  const description = validateTextField(input.description, 240)
+  const description = validateTextField(input.description, 240, true)
   if (!description.ok) return description
   const triggerText = validateTextField(input.trigger, 300)
   if (!triggerText.ok) return triggerText

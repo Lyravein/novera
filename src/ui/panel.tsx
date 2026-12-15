@@ -73,16 +73,21 @@ export function NoveraPanelView(props: {
 
   onMount(() => {
     props.onRefreshHealth?.()
+    let disposed = false
     const ac = new AbortController()
     const timer = setTimeout(() => ac.abort(), 3000)
 
     void (async () => {
       try {
         const client = await openControls(props.ctx, ac.signal)
-        if (!client || ac.signal.aborted) return
+        if (!client) return
+        if (disposed || ac.signal.aborted) {
+          client.close()
+          return
+        }
         try {
           const res = await client.request<PanelStatsSummary>('read.stats', { scopeKind: 'project' }, ac.signal)
-          if (res.ok && !ac.signal.aborted) setStats(res.data)
+          if (res.ok && !disposed && !ac.signal.aborted) setStats(res.data)
         } finally {
           client.close()
         }
@@ -90,11 +95,12 @@ export function NoveraPanelView(props: {
         // Keep panel usable even when private controls are locked or unavailable.
       } finally {
         clearTimeout(timer)
-        if (!ac.signal.aborted) setLoading(false)
+        if (!disposed) setLoading(false)
       }
     })()
 
     onCleanup(() => {
+      disposed = true
       clearTimeout(timer)
       ac.abort()
     })

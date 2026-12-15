@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import {
   closeSync,
   existsSync,
@@ -24,8 +25,7 @@ function ensureOwnerDir(dir: string): void {
 }
 
 function writeAtomicPrivate(targetFile: string, content: string): void {
-  const partial = `${targetFile}.partial`
-  rmSync(partial, { force: true })
+  const partial = `${targetFile}.${randomBytes(4).toString('hex')}.partial`
   const fd = openSync(partial, 'wx', 0o600)
   try {
     writeFileSync(fd, content, 'utf8')
@@ -33,7 +33,11 @@ function writeAtomicPrivate(targetFile: string, content: string): void {
   } finally {
     closeSync(fd)
   }
-  renameSync(partial, targetFile)
+  try {
+    renameSync(partial, targetFile)
+  } finally {
+    rmSync(partial, { force: true })
+  }
 }
 
 export function publishedSkillPath(skillsRoot: string, scope: string, skillId: string): string {

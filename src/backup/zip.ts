@@ -42,11 +42,16 @@ export function isSafeEntryName(name: string): boolean {
 }
 
 export function writeZip(entries: ReadonlyArray<{ name: string; data: Uint8Array }>): Buffer {
+  if (entries.length > MAX_ENTRY_COUNT) throw new Error('Too many ZIP entries')
   const seen = new Set<string>()
   const sorted = [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  let totalUncompressed = 0
   for (const entry of sorted) {
     if (!isSafeEntryName(entry.name)) throw new Error('Unsafe ZIP entry name')
     if (seen.has(entry.name)) throw new Error('Duplicate ZIP entry name')
+    if (entry.data.length > MAX_ENTRY_BYTES) throw new Error('ZIP entry exceeds size limit')
+    totalUncompressed += entry.data.length
+    if (totalUncompressed > MAX_TOTAL_BYTES) throw new Error('Total ZIP size exceeds limit')
     seen.add(entry.name)
   }
 
@@ -118,7 +123,9 @@ export function writeZip(entries: ReadonlyArray<{ name: string; data: Uint8Array
   eocd.writeUInt32LE(offset, 16)
   eocd.writeUInt16LE(0, 20)
 
-  return Buffer.concat([...localParts, centralDir, eocd])
+  const out = Buffer.concat([...localParts, centralDir, eocd])
+  if (out.length > MAX_ARCHIVE_BYTES) throw new Error('Archive exceeds size limit')
+  return out
 }
 
 export function readZip(archive: Uint8Array): Map<string, Buffer> {

@@ -76,8 +76,7 @@ type SkillsReadData = {
     readonly skillId: string
     readonly status: string
     readonly activeVersion: number | null
-    readonly latestVersion: number
-    readonly versions: ReadonlyArray<{ readonly version: number; readonly status: string }>
+    readonly latestVersion?: { readonly version: number; readonly status: string }
   }>
   readonly companions: ReadonlyArray<{
     readonly targetSkillId: string
@@ -403,11 +402,11 @@ async function runPrivateDesktop(ctx: Context, command: string, target: DesktopT
     })
     if (!choice) return
     if (choice === 'step') {
-      const res = await callControl<{ processedNow: number }>(ctx, target, 'bootstrap.step', {
+      const res = await callControl<{ processedInBatch: number }>(ctx, target, 'bootstrap.step', {
         scopeKind: 'project',
         maxSessions: 5,
       })
-      if (res.ok) ctx.toast.show({ title: `Processed ${res.data.processedNow} session(s)`, variant: 'success' })
+      if (res.ok) ctx.toast.show({ title: `Processed ${res.data.processedInBatch} session(s)`, variant: 'success' })
       return
     }
     const actionType = choice === 'start' ? 'bootstrap.start' : choice === 'pause' ? 'bootstrap.pause' : 'bootstrap.resume'
@@ -423,7 +422,13 @@ async function runPrivateDesktop(ctx: Context, command: string, target: DesktopT
   }
 
   if (command === 'reflect') {
-    const res = await callControl<{ processedJobs: number; promotedProcedures: number; quarantinedProcedures: number }>(
+    const res = await callControl<{
+      processed: number
+      completed: number
+      deferred: number
+      cancelled: number
+      modelCalls?: number
+    }>(
       ctx,
       target,
       'learning.reflect',
@@ -431,8 +436,8 @@ async function runPrivateDesktop(ctx: Context, command: string, target: DesktopT
     )
     if (!res.ok) return
     ctx.toast.show({
-      title: `Reflected ${res.data.processedJobs} job(s)`,
-      description: `Promoted ${res.data.promotedProcedures}, quarantined ${res.data.quarantinedProcedures}`,
+      title: `Reflected ${res.data.processed} job(s)`,
+      description: `Completed ${res.data.completed}, deferred ${res.data.deferred}, cancelled ${res.data.cancelled}`,
       variant: 'success',
     })
     return
@@ -509,13 +514,13 @@ async function runPrivateDesktop(ctx: Context, command: string, target: DesktopT
         options: data.data.skills.map((s) => ({
           title: `${s.skillId} [${s.status}]`,
           value: s,
-          description: `active: v${s.activeVersion ?? '-'} | latest: v${s.latestVersion}`,
+          description: `active: v${s.activeVersion ?? '-'} | latest: v${s.latestVersion?.version ?? '-'}`,
         })),
       })
       if (!selected) return
       await ctx.dialogs.alert({
         title: selected.skillId,
-        description: `Status: ${selected.status}\nActive: v${selected.activeVersion ?? '-'}\nLatest: v${selected.latestVersion}`,
+        description: `Status: ${selected.status}\nActive: v${selected.activeVersion ?? '-'}\nLatest: v${selected.latestVersion?.version ?? '-'}`,
       })
       return
     }
@@ -548,19 +553,19 @@ async function runPrivateDesktop(ctx: Context, command: string, target: DesktopT
 
   if (command === 'backups' || command === 'restore') {
     const listed = await callControl<{
-      archives: ReadonlyArray<{ name: string; scopeKind: string; memoryCount: number }>
+      backups: ReadonlyArray<{ name: string; size: number; mtimeMs: number }>
     }>(ctx, target, 'read.backups', {})
     if (!listed.ok) return
-    if (listed.data.archives.length === 0) {
+    if (listed.data.backups.length === 0) {
       ctx.toast.show({ title: 'No local backup archives found' })
       return
     }
     const archiveName = await ctx.dialogs.select<string>({
       title: command === 'backups' ? 'Local backups' : 'Select backup to restore',
-      options: listed.data.archives.map((a) => ({
-        title: a.name,
-        value: a.name,
-        description: `${a.scopeKind} | ${a.memoryCount} memories`,
+      options: listed.data.backups.map((b) => ({
+        title: b.name,
+        value: b.name,
+        description: `${b.size} bytes`,
       })),
     })
     if (!archiveName || command === 'backups') return

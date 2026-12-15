@@ -152,6 +152,14 @@ export function createApprovalService(deps: {
   const activeChannels = new Set<string>()
   const plans = new Map<string, PendingPlan>()
 
+  function pruneExpiredPlans(ts: number): void {
+    for (const [id, plan] of plans) {
+      if (plan.consumed || ts >= plan.expiresAt) {
+        plans.delete(id)
+      }
+    }
+  }
+
   function isChannelActive(viewer: TrustedViewer): boolean {
     return Boolean(viewer.viewerId && viewer.channelId && activeChannels.has(viewer.channelId))
   }
@@ -323,6 +331,7 @@ export function createApprovalService(deps: {
     projectScope: string,
     action: ApprovalAction,
   ): ApprovalResult<ApprovalPreview> {
+    pruneExpiredPlans(now())
     if (!isChannelActive(viewer)) return { ok: false, code: 'unavailable' }
     const resolvedScope = resolveTargetScope(
       projectScope,
@@ -521,17 +530,22 @@ export function createApprovalService(deps: {
     companion?: SkillCompanionRecord
     reloadSkills?: boolean
   }> {
+    const ts = now()
+    pruneExpiredPlans(ts)
     const plan = plans.get(input.planId)
     if (
       !plan ||
       plan.consumed ||
-      now() >= plan.expiresAt ||
+      ts >= plan.expiresAt ||
       !isChannelActive(viewer) ||
       plan.viewerId !== viewer.viewerId ||
       plan.channelId !== viewer.channelId ||
       plan.projectScope !== projectScope ||
       plan.planHash !== input.planHash
     ) {
+      if (plan && (plan.consumed || ts >= plan.expiresAt)) {
+        plans.delete(input.planId)
+      }
       return { ok: false, code: 'unavailable' }
     }
 

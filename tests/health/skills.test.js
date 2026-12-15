@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { reconcileCompanions, selectCompanionLines } from '../../dist/skills/companions.js'
+import { previewSkillAction } from '../../dist/privacy/skill-actions.js'
 import {
   publishedSkillPath,
   publishSkillAtomically,
@@ -200,4 +201,63 @@ test('reconcileCompanions detects manual updates, missing skills, and gates surf
     selectCompanionLines({ store, scope, queryTerms: ['lint'], maxChars: 300 }).length,
     0,
   )
+})
+
+test('validateSkillDraft escapes YAML frontmatter and previewSkillAction rejects invalid rollback/evaluate versions', () => {
+  const injected = validateSkillDraft(
+    {
+      ...VALID_DRAFT,
+      name: 'Pytest: Recovery\ninjected: true',
+      description: 'Use # safe quoting: "yes"\n---',
+    },
+    { installedManualSkills: [], existingLearnedSkills: [] },
+  )
+  assert.equal(injected.ok, true)
+  if (injected.ok) {
+    const frontmatter = injected.markdown.match(/^---\n([\s\S]*?)\n---\n/)?.[1] ?? ''
+    assert.ok(frontmatter.includes('name: "Pytest: Recovery injected: true"'))
+    assert.ok(frontmatter.includes('description: "Use # safe quoting: \\"yes\\" ---"'))
+    assert.equal(frontmatter.includes('\ninjected:'), false)
+  }
+
+  const fakeStore = {
+    getSkillBySkillId: () => ({
+      id: 'row-1',
+      scope: '11111111-1111-4111-8111-111111111111',
+      skillId: 'novera-test',
+      name: 'Test',
+      description: 'Test skill',
+      status: 'active',
+      activeVersion: 2,
+      sourceProcedureId: null,
+      createdAt: 1000,
+      updatedAt: 1000,
+    }),
+    getSkillVersion: (_scope, _rowId, ver) =>
+      ver === 2 ? { version: 2, status: 'active' } : ver === 1 ? { version: 1, status: 'superseded' } : undefined,
+  }
+
+  const badRollback = previewSkillAction({
+    skills: fakeStore,
+    skillsRootDir: () => '/tmp',
+    resolvedScope: '11111111-1111-4111-8111-111111111111',
+    action: { type: 'skill.rollback', scopeKind: 'project', skillId: 'novera-test', targetVersion: 99 },
+  })
+  assert.deepEqual(badRollback, { ok: false, code: 'invalid' })
+
+  const okRollback = previewSkillAction({
+    skills: fakeStore,
+    skillsRootDir: () => '/tmp',
+    resolvedScope: '11111111-1111-4111-8111-111111111111',
+    action: { type: 'skill.rollback', scopeKind: 'project', skillId: 'novera-test', targetVersion: 1 },
+  })
+  assert.equal(okRollback.ok, true)
+
+  const badEval = previewSkillAction({
+    skills: fakeStore,
+    skillsRootDir: () => '/tmp',
+    resolvedScope: '11111111-1111-4111-8111-111111111111',
+    action: { type: 'skill.evaluate', scopeKind: 'project', skillId: 'novera-test', version: 99, source: 's1', outcome: 'passed', note: 'ok' },
+  })
+  assert.deepEqual(badEval, { ok: false, code: 'invalid' })
 })

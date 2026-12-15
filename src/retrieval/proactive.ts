@@ -1,20 +1,23 @@
 import { validateMemoryBody } from '../privacy/filter.js'
 import type { LearningStore } from '../storage/learning-store.js'
 
+export type ProactiveCandidate = {
+  line: string
+  noticeKey: string
+}
+
 /**
- * Select at most one deduplicated proactive suggestion or conflict notice for the current task.
+ * Pick at most one deduplicated proactive suggestion or conflict notice without recording it yet.
  * Never surfaces candidate, invalidated, or archived procedures.
  */
-export function selectProactiveLines(deps: {
-  learning: Pick<LearningStore, 'listProcedures' | 'hasProactiveNotice' | 'recordProactiveNotice'>
+export function pickProactiveCandidate(deps: {
+  learning: Pick<LearningStore, 'listProcedures' | 'hasProactiveNotice'>
   scope: string
   taskKey: string
   queryTerms: readonly string[]
   maxChars: number
-  nowMs?: number
-}): string[] {
-  if (deps.maxChars <= 0 || deps.queryTerms.length === 0) return []
-  const nowMs = deps.nowMs ?? Date.now()
+}): ProactiveCandidate | undefined {
+  if (deps.maxChars <= 0 || deps.queryTerms.length === 0) return undefined
   const querySet = new Set(deps.queryTerms.map((t) => t.toLowerCase()))
 
   const active = deps.learning.listProcedures(deps.scope, { statuses: ['active'], limit: 15 })
@@ -27,8 +30,7 @@ export function selectProactiveLines(deps: {
     const line = `- [suggestion/procedure conf ${proc.confidence.toFixed(2)}] ${proc.title}: ${proc.guidance} (recommendation only; confirm before acting)`
     const checked = validateMemoryBody(line)
     if (!checked.ok || line.length > deps.maxChars) continue
-    deps.learning.recordProactiveNotice(deps.scope, deps.taskKey, noticeKey, nowMs)
-    return [line]
+    return { line, noticeKey }
   }
 
   const quarantined = deps.learning.listProcedures(deps.scope, { statuses: ['quarantined'], limit: 10 })
@@ -40,9 +42,26 @@ export function selectProactiveLines(deps: {
     const line = `- [conflict/quarantined] Conflicting guidance in ${proc.category}; verify current project state before acting.`
     const checked = validateMemoryBody(line)
     if (!checked.ok || line.length > deps.maxChars) continue
-    deps.learning.recordProactiveNotice(deps.scope, deps.taskKey, noticeKey, nowMs)
-    return [line]
+    return { line, noticeKey }
   }
 
-  return []
+  return undefined
+}
+
+/**
+ * Select at most one deduplicated proactive suggestion or conflict notice for the current task.
+ * Never surfaces candidate, invalidated, or archived procedures.
+ */
+export function selectProactiveLines(deps: {
+  learning: Pick<LearningStore, 'listProcedures' | 'hasProactiveNotice' | 'recordProactiveNotice'>
+  scope: string
+  taskKey: string
+  queryTerms: readonly string[]
+  maxChars: number
+  nowMs?: number
+}): string[] {
+  const picked = pickProactiveCandidate(deps)
+  if (!picked) return []
+  deps.learning.recordProactiveNotice(deps.scope, deps.taskKey, picked.noticeKey, deps.nowMs ?? Date.now())
+  return [picked.line]
 }

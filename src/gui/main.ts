@@ -1,7 +1,7 @@
 import type { MainContext, ServerEndpoint } from '@opencode/plugin/gui/main'
 import { NoveraControlIpc } from './ipc.js'
 
-const MAX_CONTROL_LINE_BYTES = 65_536
+const MAX_CONTROL_RESPONSE_BYTES = 2 * 1024 * 1024
 const HEX64_RE = /^[0-9a-f]{64}$/
 const HEX16_RE = /^[0-9a-f]{16}$/
 const SOCK_NAME_RE = /^n-[0-9a-f]{16}\.sock$/
@@ -78,7 +78,7 @@ async function resolveVerifiedSocket(
   endpoint: Pick<ServerEndpoint, 'url' | 'headers' | 'sameMachine'>,
   directory: string,
   signal: AbortSignal,
-): Promise<{ sockFile: string; token: string } | { reason: string }> {
+): Promise<{ sockFile: string; token: string; canonicalDir: string } | { reason: string }> {
   if (!endpoint.sameMachine) return { reason: 'remote-or-non-sidecar' }
   if (process.platform !== 'linux' || typeof process.getuid !== 'function') return { reason: 'unsupported-platform' }
   if (!isLoopbackUrl(endpoint.url)) return { reason: 'non-loopback-url' }
@@ -118,8 +118,19 @@ async function resolveVerifiedSocket(
 
     const canonicalDir = fs.realpathSync(directory)
     const runtimeBase = process.env.XDG_RUNTIME_DIR?.trim()
-    const dataBase = process.env.XDG_DATA_HOME?.trim() || path.join(os.homedir(), '.local', 'share')
-    const runtimeDir = runtimeBase ? path.join(runtimeBase, 'novera') : path.join(dataBase, 'novera', 'run')
+    const dataBase = process.env.XDG_DATA_HOME?.trim()
+    const homeBase = process.env.HOME?.trim() || os.homedir()
+    const runtimeDir = runtimeBase
+      ? (path.isAbsolute(runtimeBase) ? path.join(runtimeBase, 'novera') : undefined)
+      : dataBase
+        ? (path.isAbsolute(dataBase) ? path.join(dataBase, 'novera', 'run') : undefined)
+        : (homeBase && path.isAbsolute(homeBase) ? path.join(homeBase, '.local', 'share', 'novera', 'run') : undefined)
+    if (!runtimeDir) return { reason: 'runtime-dir-invalid' }
+
+    const runtimeStat = fs.lstatSync(runtimeDir)
+    if (runtimeStat.isSymbolicLink() || !runtimeStat.isDirectory() || runtimeStat.uid !== uid || (runtimeStat.mode & 0o077) !== 0) {
+      return { reason: 'runtime-dir-perm-error' }
+    }
 
     const hash = crypto.createHash('sha256').update(canonicalDir).digest('hex').slice(0, 16)
     const descFile = path.join(runtimeDir, `${info.pid}-${hash}.json`)
@@ -140,7 +151,7 @@ async function resolveVerifiedSocket(
       return { reason: 'socket-perm-error' }
     }
 
-    return { sockFile, token: descriptor.token }
+    return { sockFile, token: descriptor.token, canonicalDir }
   } catch {
     return { reason: 'descriptor-unavailable' }
   }
@@ -148,6 +159,147 @@ async function resolveVerifiedSocket(
 
 /** Creates the fail-closed main-process IPC bridge handlers for Novera local controls. */
 export function createMainBridgeHandlers(getEndpoint: EndpointLookup) {
+  type RequestResult = { ok: boolean; code: string; dataJson: string }
+  type PooledConn = {
+    sockFile: string
+    token: string
+    socket: import('node:net').Socket
+    inflight: Map<string, (res: RequestResult) => void>
+    close: () => void
+  }
+
+  const pool = new Map<string, PooledConn>()
+  const pendingConnects = new Map<string, { sockFile: string; token: string; promise: Promise<PooledConn | undefined> }>()
+
+  async function openConnection(key: string, sockFile: string, token: string): Promise<PooledConn | undefined> {
+    const net = await import('node:net')
+    const { StringDecoder } = await import('node:string_decoder')
+
+    return await new Promise<PooledConn | undefined>((resolve) => {
+      const socket = net.createConnection(sockFile)
+      const decoder = new StringDecoder('utf8')
+      const inflight = new Map<string, (res: RequestResult) => void>()
+      let buffer = ''
+      let connected = false
+
+      const conn: PooledConn = {
+        sockFile,
+        token,
+        socket,
+        inflight,
+        close: () => {
+          if (pool.get(key) === conn) pool.delete(key)
+          for (const [id, finish] of inflight) {
+            inflight.delete(id)
+            finish({ ok: false, code: 'unavailable', dataJson: 'null' })
+          }
+          socket.destroy()
+        },
+      }
+
+      const timer = setTimeout(() => {
+        if (!connected) {
+          socket.destroy()
+          resolve(undefined)
+        }
+      }, 2000)
+
+      socket.once('connect', () => {
+        connected = true
+        clearTimeout(timer)
+        socket.unref()
+        resolve(conn)
+      })
+
+      socket.on('data', (chunk) => {
+        buffer += decoder.write(chunk)
+        let nl = buffer.indexOf('\n')
+        while (nl !== -1) {
+          const rawLine = buffer.slice(0, nl)
+          buffer = buffer.slice(nl + 1)
+          if (Buffer.byteLength(rawLine, 'utf8') > MAX_CONTROL_RESPONSE_BYTES) {
+            conn.close()
+            return
+          }
+          const line = rawLine.trim()
+          if (!line) {
+            nl = buffer.indexOf('\n')
+            continue
+          }
+          try {
+            const parsed = parseResponse(JSON.parse(line))
+            if (!parsed) {
+              conn.close()
+              return
+            }
+            const finish = inflight.get(parsed.id)
+            if (finish) {
+              inflight.delete(parsed.id)
+              if (inflight.size === 0 && !socket.destroyed) socket.unref()
+              if (parsed.ok) {
+                finish({ ok: true, code: 'ok', dataJson: JSON.stringify(parsed.data ?? null) })
+              } else {
+                finish({ ok: false, code: parsed.code, dataJson: 'null' })
+              }
+            }
+          } catch {
+            conn.close()
+            return
+          }
+          nl = buffer.indexOf('\n')
+        }
+        if (Buffer.byteLength(buffer, 'utf8') > MAX_CONTROL_RESPONSE_BYTES) {
+          conn.close()
+        }
+      })
+
+      socket.once('error', () => {
+        clearTimeout(timer)
+        conn.close()
+        if (!connected) resolve(undefined)
+      })
+
+      socket.once('close', () => {
+        clearTimeout(timer)
+        conn.close()
+        if (!connected) resolve(undefined)
+      })
+    })
+  }
+
+  async function getConnection(
+    serverId: string,
+    canonicalDir: string,
+    sockFile: string,
+    token: string,
+  ): Promise<PooledConn | undefined> {
+    const key = `${serverId}\0${canonicalDir}`
+    const existing = pool.get(key)
+    if (existing) {
+      if (existing.sockFile === sockFile && existing.token === token && !existing.socket.destroyed) {
+        return existing
+      }
+      existing.close()
+    }
+
+    const pending = pendingConnects.get(key)
+    if (pending && pending.sockFile === sockFile && pending.token === token) {
+      return await pending.promise
+    }
+
+    const promise = openConnection(key, sockFile, token).then((conn) => {
+      const currentPending = pendingConnects.get(key)
+      if (currentPending?.promise === promise) pendingConnects.delete(key)
+      if (!conn) return undefined
+      const prior = pool.get(key)
+      if (prior && prior !== conn) prior.close()
+      pool.set(key, conn)
+      return conn
+    })
+    pendingConnects.set(key, { sockFile, token, promise })
+    return await promise
+  }
+
   return {
     async probe(input: { serverId: string; directory: string }, caller: { signal: AbortSignal }) {
       const endpoint = getEndpoint(input.serverId)
@@ -175,57 +327,33 @@ export function createMainBridgeHandlers(getEndpoint: EndpointLookup) {
       if ('reason' in resolved) return { ok: false, code: 'unavailable', dataJson: 'null' }
 
       const crypto = await import('node:crypto')
-      const net = await import('node:net')
 
       const reqSignal = AbortSignal.any([caller.signal, AbortSignal.timeout(15_000)])
       if (reqSignal.aborted) return { ok: false, code: 'unavailable', dataJson: 'null' }
 
-      return await new Promise<{ ok: boolean; code: string; dataJson: string }>((resolve) => {
-        const socket = net.createConnection(resolved.sockFile)
+      const conn = await getConnection(input.serverId, resolved.canonicalDir, resolved.sockFile, resolved.token)
+      if (!conn || conn.socket.destroyed || reqSignal.aborted) {
+        return { ok: false, code: 'unavailable', dataJson: 'null' }
+      }
+
+      return await new Promise<RequestResult>((resolve) => {
         const id = crypto.randomUUID()
-        let buffer = ''
         let settled = false
 
-        const finish = (result: { ok: boolean; code: string; dataJson: string }) => {
+        const finish = (result: RequestResult) => {
           if (settled) return
           settled = true
           reqSignal.removeEventListener('abort', onAbort)
-          socket.destroy()
+          conn.inflight.delete(id)
+          if (conn.inflight.size === 0 && !conn.socket.destroyed) conn.socket.unref()
           resolve(result)
         }
 
         const onAbort = () => finish({ ok: false, code: 'unavailable', dataJson: 'null' })
         reqSignal.addEventListener('abort', onAbort, { once: true })
-
-        socket.once('connect', () => {
-          socket.write(JSON.stringify({ id, token: resolved.token, op: input.op, payload }) + '\n')
-        })
-
-        socket.on('data', (chunk) => {
-          buffer += chunk.toString('utf8')
-          if (Buffer.byteLength(buffer) > MAX_CONTROL_LINE_BYTES) {
-            finish({ ok: false, code: 'unavailable', dataJson: 'null' })
-            return
-          }
-          const nl = buffer.indexOf('\n')
-          if (nl === -1) return
-          const line = buffer.slice(0, nl).trim()
-          if (!line) return
-          try {
-            const parsed = parseResponse(JSON.parse(line))
-            if (!parsed || parsed.id !== id) return
-            if (parsed.ok) {
-              finish({ ok: true, code: 'ok', dataJson: JSON.stringify(parsed.data ?? null) })
-            } else {
-              finish({ ok: false, code: parsed.code, dataJson: 'null' })
-            }
-          } catch {
-            finish({ ok: false, code: 'unavailable', dataJson: 'null' })
-          }
-        })
-
-        socket.once('error', () => finish({ ok: false, code: 'unavailable', dataJson: 'null' }))
-        socket.once('close', () => finish({ ok: false, code: 'unavailable', dataJson: 'null' }))
+        conn.socket.ref()
+        conn.inflight.set(id, finish)
+        conn.socket.write(JSON.stringify({ id, token: resolved.token, op: input.op, payload }) + '\n')
       })
     },
   }
