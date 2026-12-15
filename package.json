@@ -1,6 +1,6 @@
 {
   "name": "@lyravein/novera",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local-first memory, continuity, adaptive learning, and skill evolution engine for AI coding agents (with OpenCode V2 adapter)",
   "keywords": [
     "novera",
