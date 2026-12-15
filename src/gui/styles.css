@@ -1,0 +1,130 @@
+.novera-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  height: 100%;
+  overflow: auto;
+  font-size: 13px;
+}
+
+.novera-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.novera-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.novera-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.novera-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  border: 1px solid var(--border-weak-base, rgba(128, 128, 128, 0.25));
+  opacity: 0.9;
+}
+
+.novera-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.novera-dot--ok {
+  background: var(--icon-success-base, #22c55e);
+}
+
+.novera-dot--warn {
+  background: var(--icon-warning-base, #eab308);
+}
+
+.novera-dot--error {
+  background: var(--icon-critical-base, #ef4444);
+}
+
+.novera-quick-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.novera-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.novera-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-weak-base, rgba(128, 128, 128, 0.22));
+}
+
+.novera-card-label {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.novera-card-value {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.novera-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.8;
+}
+
+.novera-memory-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.novera-memory-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-weak-base, rgba(128, 128, 128, 0.22));
+}
+
+.novera-memory-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.novera-memory-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.4;
+}
+
+.novera-muted {
+  font-size: 12px;
+  opacity: 0.72;
+}

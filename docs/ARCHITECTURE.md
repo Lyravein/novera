@@ -5,7 +5,7 @@ One-line responsibility index for modules under `src/`:
 - `src/server.ts`: OpenCode server plugin entrypoint wiring storage, local control server, lifecycle hooks, and coarse health RPC.
 - `src/adapters/opencode/lifecycle.ts`: OpenCode lifecycle adapter for verified capture, compaction/interrupt checkpointing, model limits, and `context` injection.
 - `src/adapters/opencode/skills.ts`: OpenCode skill transform/reload adapter publishing active `novera-*` skills and reconciling manual-skill companions.
-- `src/tui.ts`: OpenCode TUI plugin entrypoint registering `/novera` commands and routing to health or private controls.
+- `src/tui.tsx`: OpenCode TUI plugin entrypoint registering `/novera` commands, help picker, panel/router views, and footer/sidebar status slots.
 - `src/rpc.ts`: Shared Zod schemas and coarse health RPC contract (`status`, `doctorSummary`).
 - `src/storage/index.ts`: SQLite initialization, `0700`/`0600` path checks, WAL/FTS5 verification, and pre-migration snapshots.
 - `src/storage/schema.ts`: Versioned SQLite DDL migrations (v1-v7) and expected schema object lists.
@@ -47,9 +47,18 @@ One-line responsibility index for modules under `src/`:
 - `src/control/protocol.ts`: Strict Zod schemas for NDJSON local control descriptors, requests, and responses.
 - `src/control/server.ts`: Owner-only `0600` Unix domain socket server with per-instance token verification and reload-safe cleanup.
 - `src/control/client.ts`: Fail-closed local control client verifying loopback server info, `/proc/<pid>` UID, and socket permissions.
+- `src/ui/commands.ts`: Shared `/novera` subcommand catalog and category metadata for TUI and Desktop GUI.
+- `src/ui/help.ts`: Interactive searchable `/novera help` command picker dialog for OpenCode TUI.
+- `src/ui/panel.tsx`: OpenTUI + SolidJS status badge and session panel/dashboard view for `/novera panel` and UI slots.
 - `src/ui/controls.ts`: TUI dialog flows for `/novera memory`, `remember`, `edit`, `forget`, and `grants` over local IPC.
 - `src/ui/backup.ts`: TUI dialog flows for `/novera backup`, `backups`, `export`, and `restore` over local IPC.
 - `src/ui/continuity.ts`: TUI dialog flows for `/novera handoff`, `resume`, and `import` over local IPC.
 - `src/ui/learning.ts`: TUI dialog flows for `/novera settings`, `reflect`, and `learn` over local IPC.
 - `src/ui/skills.ts`: TUI dialog flows for `/novera skills` evolution modes, promotions, rollbacks, disables, and companion revalidation.
 - `src/ui/stats.ts`: TUI dialog flows for `/novera stats` trends and `/novera report` sanitized diagnostic summaries.
+- `src/gui.tsx`: OpenCode Desktop GUI entrypoint (`./gui-experimental`) registering Command Palette, `/novera`, side `Panel`, `SettingsPage`, and `ComposerPill`.
+- `src/gui/ipc.ts`: Effect Schema Electron IPC contract (`novera.control`) between Desktop renderer windows and main process.
+- `src/gui/main.ts`: Desktop Electron main-process bridge enforcing `sameMachine === true` and proxying to Linux `0600` local control IPC.
+- `src/gui/actions.ts`: Desktop GUI dialog workflows and command dispatcher for all `/novera` subcommands.
+- `src/gui/panel.tsx`: SolidJS Desktop side panel showing project overview metrics and searchable project memories.
+- `src/gui/settings.tsx`: Native OpenCode Desktop `SettingsPage` for learning inference mode, pause, local-only disclosure, skill mode, and maintenance actions.

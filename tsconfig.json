@@ -8,7 +8,9 @@
     "noEmitOnError": true,
     "skipLibCheck": true,
     "resolveJsonModule": true,
-    "declaration": true
+    "declaration": true,
+    "jsx": "preserve"
   },
-  "include": ["src"]
+  "include": ["src"],
+  "exclude": ["src/gui.tsx", "src/gui"]
 }

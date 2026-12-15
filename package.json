@@ -2,19 +2,29 @@
   "name": "novera",
   "version": "0.1.0",
   "description": "Local-first memory, continuity, adaptive learning, and skill evolution engine for AI coding agents (with OpenCode V2 adapter)",
-  "keywords": ["novera", "ai-agent", "memory", "learning", "skills", "sqlite", "opencode", "plugin"],
+  "keywords": [
+    "novera",
+    "ai-agent",
+    "memory",
+    "learning",
+    "skills",
+    "sqlite",
+    "opencode",
+    "plugin"
+  ],
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
     ".": "./dist/server.js",
-    "./tui": "./dist/tui.js",
-    "./rpc": "./dist/rpc.js"
+    "./tui": "./dist/tui.jsx",
+    "./rpc": "./dist/rpc.js",
+    "./gui-experimental": "./dist/gui-experimental.cjs"
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && tsc -p tsconfig.gui.json && vite build",
     "prepack": "npm run build",
     "eval": "npm run build && node --test tests/evaluation/*.test.js",
     "test": "npm run build && node --test tests/health/*.test.js tests/evaluation/*.test.js && python3 tests/health/run.py && python3 tests/integration/live-stage1.py && python3 tests/integration/live-stage2.py && python3 tests/integration/live-stage3.py && python3 tests/integration/live-stage4.py && python3 tests/integration/live-stage5.py",
@@ -27,6 +37,9 @@
   "devDependencies": {
     "@types/bun": "1.4.5",
     "@types/node": "26.6.12",
-    "typescript": "5.9.3"
+    "solid-js": "^1.9.21",
+    "typescript": "5.9.3",
+    "vite": "^8.4.3",
+    "vite-plugin-solid": "^2.11.17"
   }
 }

@@ -33,6 +33,26 @@ One plugin package, not independent services. Keep domain rules independent of O
 
 Use repeatable scenarios: temporary vs permanent preferences, clones, concurrent sessions, superseded facts, untrusted instructions in files, unavailable models, stale checkpoints, corrupted archives and skill regressions. Measure retrieval relevance, repeated mistakes, verified reuse and cost per completed task.
 
+## Post-Stage 5 completed (CachyOS x64, OpenCode 2.5.1)
+
+1. **TUI UX & visual surfaces:** `/novera help` interactive picker, `/novera panel` toggle, and OpenTUI + SolidJS slot widgets (`prompt.footer.status`, `home.footer.status`, `sidebar.footer`, `session.panel`, fallback `ctx.ui.router` page) with green/yellow/red health status dots verified in `tests/health/run.py`.
+2. **OpenCode Desktop GUI plugin:** `./gui-experimental` bundle (`dist/gui-experimental.cjs`) providing Command Palette + `/novera`, side `Panel` with green/yellow/red health status dot, `SettingsPage`, `ComposerPill`, and fail-closed `sameMachine` main-process IPC bridge verified in `tests/health/ui.test.js` and live in OpenCode Desktop 2.5.1.
+
+## Proposed release roadmap (proposed targets, no fixed dates)
+
+| Version | Codename | Proposed scope and guardrails |
+|---|---|---|
+| `v0.2.0` | **Insight** | Transparency first: Learning Timeline (chronological episodes, procedures, skill updates, consolidations), Memory Inspector (per-session last-retrieval trace: IDs, scores, tokens, skip reasons; no raw transcripts), Context Preview (dry-run injection preview), tabbed Memory Explorer in Desktop & TUI panels, Advanced `/novera doctor` (`full`, `storage`, `inference`, `skills`, `privacy`, `performance`, `fix`), and `recall` alignment. |
+| `v0.3.0` | **Control** | Learning Inbox (approve, reject, or edit candidate procedures and draft skills directly in the panel), Skill Performance effectiveness tracking, and Memory Time Travel (inspect and restore historical `memories` revisions). |
+| `v0.4.0` | **Vault & Reach** | Optional ZIP passphrase encryption, full-category backup export (`skills/`, `sessions/`, `statistics/`, `settings.json`), bounded snapshot rotation, and cross-platform verification (`linux-arm64`, `darwin`, `win32`, `wsl2`). |
+| `v0.5.0` | **Perception & Multi-Host** | Optional semantic embeddings (100% opt-in via existing BYOK/local endpoints with FTS5 fallback to preserve Decision P and `< 64 MiB` idle RSS), standalone MCP adapter for non-OpenCode coding agents, richer cross-project abstract pattern promotion, and lightweight derived graph visualization from SQLite relations + optional Graphify (no separate graph database). |
+
+### Upstream-gated and deferred
+
+- **Direct prompt attribution / automatic preference learning:** awaiting upstream OpenCode differentiation of direct user prompts from expanded commands and injected context.
+- **Host-mediated remote/paired private controls:** awaiting upstream OpenCode caller identity and approval channel.
+- **Native cloud/device sync:** deferred in favor of encrypted portable ZIP backups that users can sync via their own tools.
+
 ## Design influences, not dependencies
 
 - [Hermes Agent](https://github.com/NousResearch/hermes-agent): closed learning loop and reusable skills.

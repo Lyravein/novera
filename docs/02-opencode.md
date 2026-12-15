@@ -77,7 +77,7 @@ Evidence: [plugin management](https://opencode.ai/docs/plugins/), [package layou
 
 ## Proposed package
 
-TypeScript ESM, package name `novera` (public npm registry availability unverified). Server entry `.`, terminal entry `./tui`, shared contract `./rpc`. Register the package once under global `plugins` in `opencode.json`. OpenTUI and SolidJS for the UI. No desktop or web dashboard required for MVP.
+TypeScript ESM, package name `novera` (public npm registry availability unverified). Server entry `.`, terminal entry `./tui`, shared contract `./rpc`, Desktop GUI bundle `./gui-experimental`. Register the package once under global `plugins` in `opencode.json`. OpenTUI and SolidJS for TUI slots/panels, plus Vite + SolidJS CommonJS bundle for OpenCode Desktop GUI (see [TUI and Doctor](08-doctor.md#ui-surfaces-tui-and-desktop-gui---2026-12-15) and [Roadmap](10-roadmap.md#post-stage-5-status-and-backlog)).
 
 ```text
 TUI → typed RPC → server policy and scope checks → domain services → SQLite
@@ -121,3 +121,12 @@ Sources: `@opencode/plugin@2.5.1` types (`dist/promise/*.d.ts`, `dist/tui/contex
 - **Permission and form endpoints are not private channels:** `ctx.permission.assert` and `ctx.session.form` are session-scoped, broadcast over `/api/event`, and can be answered by any authenticated HTTP client (`POST .../permission/:id/reply`, `POST .../form/:id/reply`) or server plugin (`ctx.permission.reply`, `ctx.session.form.reply`).
 - **TUI runtime:** On Linux, the TUI plugin runs inside a separate local Bun process under the user's UID with `node:fs`, `node:net`, and `ctx.client.server.info()` (`pid`, `hostname`, `urls`). `KeyEvent` on TUI commands is also populated for programmatic `ctx.keymap.dispatch`, so key events alone do not prove human gesture.
 - **Prompt attribution:** In `ctx.session.hook("prompt")`, `session.inbox.enqueued`, and `GET /api/session/:id/message`, direct TUI prompts, expanded slash-command templates (`/cmd`), `POST /api/session/:id/prompt`, and `POST /api/session/:id/command` produce indistinguishable `type: "user"` payloads (`metadata: undefined`). Only `session.synthetic` is distinguished (`type: "synthetic"`). Automatic preference learning from `type: "user"` messages remains disabled.
+
+## OpenCode Desktop GUI contract review - 2026-12-15
+
+Sources: `@opencode/plugin@2.5.1` (`dist/host.d.ts`, `dist/gui/index.d.ts`, `dist/gui/main.d.ts`, `dist/gui/registries.d.ts`, `dist/gui/context.d.ts`). These are interface findings, not live Desktop runtime test results.
+
+- **Entrypoint resolution:** `Host.Entrypoints.gui` resolves `./gui-experimental` (a prebuilt CommonJS bundle). Its default export runs in each Desktop renderer window, and its `main` export runs in the Electron main process.
+- **Available GUI primitives:** Desktop plugins can contribute `Panel` (`region: "side"`), `SettingsPage`, `ComposerPill`, `TitlebarItem`, and `Command` (palette and slash commands) using `ctx.ui.*`.
+- **Main-process IPC and locality check:** In Electron `main`, `ctx.serverEndpoints.get("sidecar")?.sameMachine` indicates whether the endpoint is the Desktop app's own local sidecar. Combined with `ctx.provide` / `ctx.main`, this provides a candidate path for fail-closed bridging to Novera's local `0600` owner-only Unix socket IPC while keeping remote servers (`sameMachine === false`) locked.
+- **Implementation status:** Implemented in `src/gui.tsx` and `src/gui/*` (bundled to `dist/gui-experimental.cjs` via `@opencode/plugin/gui/vite`), verified in `tests/health/ui.test.js` against a live loopback server and `0600` Unix socket, and verified live on CachyOS x64 OpenCode Desktop 2.5.1 (side panel, local IPC metrics/memories, green/yellow/red status dot, Command Palette, composer pill, and Settings).

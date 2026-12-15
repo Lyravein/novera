@@ -58,7 +58,7 @@ flowchart LR
 | Layer | Paths | Responsibility |
 |---|---|---|
 | **Core Engine** | `src/storage/`, `src/retrieval/`, `src/learning/`, `src/skills/`, `src/continuity/`, `src/privacy/`, `src/backup/`, `src/diagnostics/`, `src/integrations/` | Host-independent persistence, FTS5 ranking, reflection, skill versioning, approvals, ZIP portability, diagnostics |
-| **OpenCode V2 Adapter & UI** | `src/adapters/opencode/`, `src/server.ts`, `src/tui.ts`, `src/rpc.ts`, `src/ui/`, `src/control/` | OpenCode lifecycle hooks, skill transform/reload, coarse health RPC, TUI `/novera` dialogs, local `0600` IPC |
+| **OpenCode V2 Adapter & UI** | `src/adapters/opencode/`, `src/server.ts`, `src/tui.tsx`, `src/gui.tsx`, `src/rpc.ts`, `src/ui/`, `src/gui/`, `src/control/` | OpenCode lifecycle hooks, skill transform/reload, coarse health RPC, TUI `/novera` dialogs/slots/panel, Desktop GUI (`./gui-experimental`), local `0600` IPC |
 | **Tests & Documentation** | `tests/health/`, `tests/integration/`, `tests/evaluation/`, `docs/` | Unit, PTY, upgrade-snapshot, live multi-stage verification, and architecture specs |
 
 See [Module Architecture](docs/ARCHITECTURE.md) and [Production Architecture](docs/11-architecture.md) for full service boundaries.
@@ -119,8 +119,8 @@ Measured on CachyOS x64 Linux with OpenCode 2.5.1 (`npm test` and `npm run eval`
 
 | Category | Subcommands after `/novera` | Purpose |
 |---|---|---|
-| **Overview** | *(none)*, `status`, `stats` | Learning state, retrieval latency p50/p95, token estimates, unknown outcomes, Graphify status, platform support, and 7-day trends |
-| **Memory & Privacy** | `memory`, `remember`, `edit`, `recall`, `forget`, `grants` | Search, inspect provenance/relevance, add, edit, delete memories, or manage outbound disclosure grants |
+| **Overview** | *(none)*, `help`, `status`, `stats`, `panel` | Searchable command picker (`help`), learning state, retrieval latency p50/p95, token estimates, unknown outcomes, Graphify status, platform support, 7-day trends, and side panel (`panel`) |
+| **Memory & Privacy** | `memory`, `remember`, `edit`, `forget`, `grants` | Search, inspect provenance/relevance, add, edit, delete memories, or manage outbound disclosure grants |
 | **Learning** | `reflect`, `learn` | Trigger pending reflection or inspect and invalidate learned procedures |
 | **Skills** | `skills` | Inspect versions, promote drafts, rollback, disable, or revalidate manual-skill companion guidance |
 | **Continuity** | `handoff`, `resume` | Capture, resume, and complete worktree-scoped checkpoints |

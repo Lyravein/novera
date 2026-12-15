@@ -334,6 +334,31 @@ with tempfile.TemporaryDirectory(dir='/tmp/opencode') as tmp:
             print('PASS: PTY stats dialog')
             pump(5)
 
+            # PTY help picker flow -> filter and invoke doctor
+            output.clear()
+            os.write(fd, b'/novera help')
+            pump(.3)
+            os.write(fd, b'\r')
+            wait(lambda: 'Novera commands' in screen())
+            os.write(fd, b'doctor')
+            pump(.2)
+            os.write(fd, b'\r')
+            wait(lambda: 'Novera: DB ready; local-only' in screen())
+            print('PASS: PTY help picker')
+            pump(5)
+
+            # PTY panel toggle flow
+            output.clear()
+            os.write(fd, b'/novera panel')
+            pump(.3)
+            os.write(fd, b'\r')
+            wait(lambda: 'Checkpoints:' in screen() and 'Graphify:' in screen())
+            output.clear()
+            os.write(fd, b'\x1b')
+            pump(.5)
+            print('PASS: PTY panel view')
+            pump(5)
+
             api('post', '/api/location/reload')
             api('get', '/api/plugin')
             wait(lambda: 'ready\nclosed\nready' in trace.read_text())

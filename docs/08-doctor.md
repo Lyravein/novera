@@ -73,16 +73,26 @@ Because OpenCode 2.5.1 does not expose a host-mediated private RPC channel or ca
 
 | Command after `/novera` | Purpose |
 |---|---|
-| No arguments, `status`, `stats` | Overview, learning state, retrieval latency p50/p95, token estimates, unknown outcomes, Graphify status, platform support, and 7-day trends (`stats` live over local IPC in Stage 5) |
-| `memory`, `remember`, `edit`, `recall`, `forget`, `grants` | Search, inspect provenance and relevance, edit, add, delete memories, or manage disclosure grants |
+| `No arguments`, `status`, `stats`, `panel` | Overview, learning state, retrieval latency p50/p95, token estimates, unknown outcomes, Graphify status, platform support, 7-day trends, and toggleable TUI/Desktop side panel (`panel`) |
+| `memory`, `remember`, `edit`, `recall`, `forget`, `grants` | Search, inspect provenance and relevance, edit, add, delete memories, or manage disclosure grants (`recall` remains proposed, not yet registered in `src/tui.ts`) |
 | `reflect`, `learn` | Trigger pending reflection or inspect/invalidate learned procedures (live over local IPC in Stage 3) |
 | `skills` | Inspect versions, promote drafts, rollback, disable, or revalidate companion guidance (live over local IPC in Stage 4) |
 | `handoff`, `resume` | Capture, resume, and complete worktree-scoped checkpoints (live over local IPC in Stage 2) |
 | `settings` | Inference mode (`auto`, `custom`, `local`, `offline`), learning pause, local-only remote chat, and retention cleanup (live over local IPC in Stage 3) |
 | `backup`, `backups`, `restore`, `export`, `import` | [Portability](09-backup.md) and historical import (`backup`, `backups`, `export`, `restore`, `import` live over local IPC) |
 | `doctor` | Lightweight health report; `report` produces a sanitized aggregate summary without memory text, secrets, or paths (live over local IPC in Stage 5) |
+| `help` | Interactive searchable command picker (`ctx.ui.dialog.select` in TUI, `ctx.dialogs.select` in Desktop) grouped by category; works even when private controls are locked or the server is unavailable |
 
 Default notifications are minimal. Optional levels: silent, normal, verbose and debug. Show detailed learning and initial import progress on demand. Include sample counts and unknown outcomes instead of presenting unsupported accuracy percentages.
+
+### UI surfaces (TUI and Desktop GUI) - 2026-12-15
+
+- **TUI visual surfaces (`src/tui.tsx`, `src/ui/help.ts`, `src/ui/panel.tsx`):**
+  - `/novera help`: interactive searchable `ctx.ui.dialog.select` command picker grouped by category (Enter runs the selected subcommand; Escape closes), available even when private controls are locked or offline; fallback toast keeps the `Usage: /novera <subcommand>` prefix.
+  - Slot tree contributions (`ctx.ui.slot`) and `/novera panel`: `prompt.footer.status`, `home.footer.status`, and `sidebar.footer` render a coarse non-sensitive status badge; `session.panel` and fallback `ctx.ui.router` page render the Novera overview panel. Verified in `tests/health/run.py` on CachyOS x64 OpenCode 2.5.1.
+- **OpenCode Desktop GUI (`src/gui.tsx`, `src/gui/*`, `./gui-experimental`):**
+  - Packaged as `dist/gui-experimental.cjs` via `@opencode/plugin/gui/vite`, exporting Command Palette + `/novera` slash commands, a `Panel` (`region: "side"`), a `MenuItem` launcher in `session.panel`, a native `SettingsPage`, and a `ComposerPill`.
+  - Desktop trust boundary (`src/gui/main.ts`): the Electron `main` process inspects `ctx.serverEndpoints.get(serverId)?.sameMachine` and bridges to Novera's Linux `0600` owner-only Unix socket IPC via Electron IPC (`novera.control`) only when `sameMachine === true` and `/api/info` + `/proc/<pid>` UID + socket `lstat` checks pass. Remote or non-sidecar servers (`sameMachine === false`) remain fail-closed (`locked`). Verified in `tests/health/ui.test.js` and live on CachyOS x64 OpenCode Desktop 2.5.1 (including green/yellow/red health status dot indicators in both Desktop and TUI).
 
 ## Diagnostics and consent
 

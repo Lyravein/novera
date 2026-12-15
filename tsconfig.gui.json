@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "jsx": "preserve",
+    "jsxImportSource": "solid-js",
+    "noEmit": true,
+    "declaration": false
+  },
+  "include": [
+    "src/gui.tsx",
+    "src/gui/**/*",
+    "src/rpc.ts",
+    "src/ui/commands.ts",
+    "src/control/protocol.ts",
+    "src/control/paths.ts"
+  ],
+  "exclude": ["src/ui/opentui-jsx.d.ts"]
+}
