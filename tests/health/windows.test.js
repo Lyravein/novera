@@ -18,7 +18,7 @@ import {
   syncDirectorySafe,
 } from '../../dist/storage/fs-guard.js'
 
-test('win32 path resolution prefers LOCALAPPDATA, falls back to APPDATA, then USERPROFILE', () => {
+test('win32 path resolution prefers LOCALAPPDATA and falls back to non-roaming USERPROFILE\\AppData\\Local', () => {
   const withLocal = resolveDataDir(
     {
       LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local',
@@ -29,31 +29,26 @@ test('win32 path resolution prefers LOCALAPPDATA, falls back to APPDATA, then US
   )
   assert.equal(withLocal, 'C:\\Users\\alice\\AppData\\Local\\novera')
 
-  const withAppData = resolveDataDir(
+  const withUserProfile = resolveDataDir(
     {
-      LOCALAPPDATA: '',
+      LOCALAPPDATA: 'relative\\path',
       APPDATA: 'C:\\Users\\alice\\AppData\\Roaming',
       USERPROFILE: 'C:\\Users\\alice',
     },
     'win32',
   )
-  assert.equal(withAppData, 'C:\\Users\\alice\\AppData\\Roaming\\novera')
+  assert.equal(withUserProfile, 'C:\\Users\\alice\\AppData\\Local\\novera')
 
-  const withUserProfile = resolveDataDir(
-    {
-      LOCALAPPDATA: 'relative\\path',
-      APPDATA: '   ',
-      USERPROFILE: 'C:\\Users\\alice',
-    },
-    'win32',
-  )
-  assert.equal(withUserProfile, 'C:\\Users\\alice\\novera')
-
+  assert.equal(resolveDataBaseDir({ APPDATA: 'C:\\Users\\alice\\AppData\\Roaming' }, 'win32'), undefined)
   assert.equal(resolveDataBaseDir({}, 'win32'), undefined)
   assert.throws(() => resolveDataDir({}, 'win32'), /Unsupported data directory/)
 
   assert.equal(
     resolveControlRuntimeDirPath({ LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local' }, 'win32'),
+    'C:\\Users\\alice\\AppData\\Local\\novera\\run',
+  )
+  assert.equal(
+    resolveControlRuntimeDirPath({ USERPROFILE: 'C:\\Users\\alice' }, 'win32'),
     'C:\\Users\\alice\\AppData\\Local\\novera\\run',
   )
 })

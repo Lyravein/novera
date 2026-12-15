@@ -28,7 +28,7 @@ function cleanAbsoluteEnv(raw: string | undefined, platform: string): string | u
 /**
  * Resolve the base directory for Novera local data:
  * - Linux: XDG_DATA_HOME -> HOME/.local/share (unchanged)
- * - Windows: LOCALAPPDATA -> APPDATA -> USERPROFILE
+ * - Windows: LOCALAPPDATA -> USERPROFILE\AppData\Local (skips roaming APPDATA)
  */
 export function resolveDataBaseDir(
   env: NodeJS.ProcessEnv = process.env,
@@ -42,11 +42,10 @@ export function resolveDataBaseDir(
     return undefined
   }
   if (platform === 'win32') {
-    return (
-      cleanAbsoluteEnv(env.LOCALAPPDATA, platform) ??
-      cleanAbsoluteEnv(env.APPDATA, platform) ??
-      cleanAbsoluteEnv(env.USERPROFILE, platform)
-    )
+    const localApp = cleanAbsoluteEnv(env.LOCALAPPDATA, platform)
+    if (localApp) return localApp
+    const userProfile = cleanAbsoluteEnv(env.USERPROFILE, platform)
+    return userProfile ? joinForPlatform(platform, userProfile, 'AppData', 'Local') : undefined
   }
   return undefined
 }
@@ -63,7 +62,7 @@ export function resolveDataDir(
 /**
  * Resolve the runtime directory for local control descriptors (and Unix sockets on Linux):
  * - Linux: XDG_RUNTIME_DIR/novera -> XDG_DATA_HOME/novera/run -> HOME/.local/share/novera/run
- * - Windows: <LOCALAPPDATA|APPDATA|USERPROFILE>\novera\run
+ * - Windows: <LOCALAPPDATA|USERPROFILE\AppData\Local>\novera\run
  */
 export function resolveControlRuntimeDirPath(
   env: NodeJS.ProcessEnv = process.env,

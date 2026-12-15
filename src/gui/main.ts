@@ -132,15 +132,12 @@ async function resolveVerifiedSocket(
     let runtimeDir: string | undefined
     if (isWindows) {
       const localApp = process.env.LOCALAPPDATA?.trim()
-      const appData = process.env.APPDATA?.trim()
       const userProfile = process.env.USERPROFILE?.trim()
       const base = localApp && path.isAbsolute(localApp)
         ? localApp
-        : appData && path.isAbsolute(appData)
-          ? appData
-          : userProfile && path.isAbsolute(userProfile)
-            ? userProfile
-            : undefined
+        : userProfile && path.isAbsolute(userProfile)
+          ? path.join(userProfile, 'AppData', 'Local')
+          : undefined
       runtimeDir = base ? path.join(base, 'novera', 'run') : undefined
     } else {
       const runtimeBase = process.env.XDG_RUNTIME_DIR?.trim()

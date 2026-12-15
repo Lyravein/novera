@@ -113,7 +113,7 @@ Measured on CachyOS x64 Linux with OpenCode 2.5.1 (`npm test` and `npm run eval`
    - `/novera memory` to search stored project/global memories
    - `/novera stats` to inspect retrieval latency, token estimates, and 7-day trends
 
-   On first run, Novera creates its local SQLite database and runs schema migrations automatically (`$XDG_DATA_HOME/novera` or `~/.local/share/novera` on Linux; `%LOCALAPPDATA%\novera`, falling back to `%APPDATA%\novera` then `%USERPROFILE%\novera`, on Windows). Outbound disclosure to remote models starts denied by default (`local-only` controls).
+   On first run, Novera creates its local SQLite database and runs schema migrations automatically (`$XDG_DATA_HOME/novera` or `~/.local/share/novera` on Linux; `%LOCALAPPDATA%\novera`, falling back to `%USERPROFILE%\AppData\Local\novera`, on Windows). Outbound disclosure to remote models starts denied by default (`local-only` controls).
 
 ### Development Install (Local Clone, No Auto-Updates)
 
@@ -139,7 +139,7 @@ For local development from source (bare package names, exact pins, and `file://`
    ```
 
 > [!NOTE]
-> Outbound disclosure to remote models is denied by default until explicitly granted via `/novera grants` or `/novera settings`. Novera stores its database separately under `$XDG_DATA_HOME/novera` (or `~/.local/share/novera`) on Linux and `%LOCALAPPDATA%\novera` (fallback `%APPDATA%\novera`, then `%USERPROFILE%\novera`) on Windows, so removing the plugin entry from `opencode.json` preserves your local data.
+> Outbound disclosure to remote models is denied by default until explicitly granted via `/novera grants` or `/novera settings`. Novera stores its database separately under `$XDG_DATA_HOME/novera` (or `~/.local/share/novera`) on Linux and `%LOCALAPPDATA%\novera` (fallback `%USERPROFILE%\AppData\Local\novera`) on Windows, so removing the plugin entry from `opencode.json` preserves your local data.
 
 ## TUI Commands
 

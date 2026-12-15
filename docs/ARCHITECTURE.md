@@ -8,7 +8,7 @@ One-line responsibility index for modules under `src/`:
 - `src/tui.tsx`: OpenCode TUI plugin entrypoint registering `/novera` commands, help picker, panel/router views, and footer/sidebar status slots.
 - `src/rpc.ts`: Shared Zod schemas and coarse health RPC contract (`status`, `doctorSummary`).
 - `src/storage/index.ts`: SQLite initialization, owner-only path checks, WAL/FTS5 verification, and pre-migration snapshots.
-- `src/storage/fs-guard.ts`: Cross-platform data/runtime path resolution (`XDG`/`HOME` on Linux, `LOCALAPPDATA`/`APPDATA`/`USERPROFILE` on Windows), symlink/reparse-point guards, and POSIX permission/fsync helpers.
+- `src/storage/fs-guard.ts`: Cross-platform data/runtime path resolution (`XDG`/`HOME` on Linux, `LOCALAPPDATA`/`USERPROFILE\AppData\Local` on Windows), symlink/reparse-point guards, and POSIX permission/fsync helpers.
 - `src/storage/schema.ts`: Versioned SQLite DDL migrations (v1-v7) and expected schema object lists.
 - `src/storage/scope.ts`: Internal project UUID resolution from canonical real paths and host project IDs.
 - `src/storage/project-relink.ts`: Candidate discovery and transactional scope migration for moved or renamed project folders.

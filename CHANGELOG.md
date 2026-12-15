@@ -6,7 +6,7 @@ All notable changes to `@lyravein/novera` are documented in this file.
 
 ### Added
 - **Windows (`win32-x64`) support (unverified pending tester confirmation)**:
-  - Cross-platform data directory resolution in `src/storage/fs-guard.ts` using `LOCALAPPDATA`, falling back to `APPDATA`, then `USERPROFILE` on Windows while keeping `XDG_DATA_HOME` and `HOME` behavior unchanged on Linux.
+  - Cross-platform data directory resolution in `src/storage/fs-guard.ts` using `LOCALAPPDATA`, falling back to `USERPROFILE\AppData\Local` (skipping roaming `APPDATA`) on Windows while keeping `XDG_DATA_HOME` and `HOME` behavior unchanged on Linux.
   - Owner-only local control IPC on Windows over named pipes (`\\.\pipe\novera-<channelId>`) with per-instance 256-bit random tokens, timing-safe comparison, descriptor storage under `%LOCALAPPDATA%\novera\run`, and fail-closed client verification.
   - Desktop GUI main-process bridge (`src/gui/main.ts`) support for Windows named-pipe control channels alongside Linux Unix domain sockets.
   - Enriched `doctorSummary` RPC (`platform`, `supportLevel`, `controlsReason`) and `/novera doctor` fallback formatting so diagnostics stay usable even when storage or local IPC is locked, without exposing local filesystem paths.
