@@ -34,6 +34,13 @@ test('validateMemoryBody accepts clean text and rejects secrets without echoing 
     'NIK 3201234567890123',
     'NPWP 12.345.678.9-012.345',
     'CVV 942',
+    'tokennya x9K2mPq8Lz4vRn7wB3',
+    'tokennya aBcDeFgHiJkLmNoPqR',
+    'tokennya adalah rahasiaPanjangSekali',
+    'tokenku abcdef123456',
+    'secretnya superSecretValue',
+    'sandinya rahasiaKantor',
+    'niknya 3201234567890123',
   ]
   for (const sample of secretInputs) {
     const res = validateMemoryBody(sample)
@@ -46,6 +53,9 @@ test('validateMemoryBody accepts clean text and rejects secrets without echoing 
     'Store api key in environment variables',
     'Never log user password or token',
     'Pin dependency versions cleanly in package.json',
+    'Set context token budget to 1600',
+    'Use secret scanning in CI',
+    'tokennya sudah expired',
   ]
   for (const sample of safeTechnicalInputs) {
     assert.equal(validateMemoryBody(sample).ok, true, `Unexpected rejection for: ${sample}`)

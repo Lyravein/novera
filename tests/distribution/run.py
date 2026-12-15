@@ -101,7 +101,7 @@ def start():
     info=json.loads(cli('api','get','/api/info'))
     assert info['pid']==server.pid and info['version']=='2.5.1'
 
-with tempfile.TemporaryDirectory(dir='/tmp/opencode') as tmp, ThreadingHTTPServer(('127.0.0.1',0),Registry) as registry:
+with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TMPDIR') or None) as tmp, ThreadingHTTPServer(('127.0.0.1',0),Registry) as registry:
     root=Path(tmp)
     url=f'http://127.0.0.1:{registry.server_port}'
     env=dict(HOME=tmp,PATH='/usr/bin',TMPDIR=tmp,XDG_RUNTIME_DIR=tmp,TERM='xterm-256color',LANG='C.UTF-8',

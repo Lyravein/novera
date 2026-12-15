@@ -40,7 +40,7 @@ class Model(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError): pass
 
 source=Path(__file__).resolve().parent
-with tempfile.TemporaryDirectory(dir='/tmp/opencode') as tmp, ThreadingHTTPServer(('127.0.0.1',0),Model) as model:
+with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TMPDIR') or None) as tmp, ThreadingHTTPServer(('127.0.0.1',0),Model) as model:
     root=Path(tmp)
     a,b=root/'a',root/'b'
     env=dict(HOME=tmp,PATH='/usr/bin',TMPDIR=tmp,XDG_RUNTIME_DIR=tmp,NOVERA_LAB=tmp,

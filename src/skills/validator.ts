@@ -50,7 +50,7 @@ const STOP_WORDS = new Set([
 const UNSAFE_PATTERNS: readonly RegExp[] = [
   /(?:^|[\s;`&|])(?:sudo|doas|pkexec)\s+/i,
   /(?:^|[\s;`&|])su\s+(?:-|root\b|-c\b)/i,
-  /\bchmod\s+(?:\+s|[0-7]*[467][0-7]{3}|0?777|a\+rwx|ugo\+rwx|o\+w)\b/i,
+  /\bchmod(?:\s+-[a-zA-Z0-9-]{1,20}){0,4}\s+(?:\+s|[0-7]*[467][0-7]{3}|0?777|a\+rwx|ugo\+rwx|o\+w)\b/i,
   /\b(?:curl|wget)\b[^|\n]{0,200}\|\s*(?:sh|bash|zsh|dash|python3?|node|bun|perl|ruby)\b/i,
   /\brm\s+(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|-r\s+-f|-f\s+-r)\s+(?:\/(?:\s|$|\*)|~(?:\/|\s|$)|\$HOME\b|\$\{HOME\}|\*(?:\s|$))/i,
   /(?:~\/|\$HOME\/|\$\{HOME\}\/)\.(?:ssh\/(?:id_|authorized_keys|config)|aws\/credentials|gnupg\/|netrc|npmrc)/i,
@@ -58,7 +58,12 @@ const UNSAFE_PATTERNS: readonly RegExp[] = [
   /\b(?:cat|less|more|head|tail|cp|mv|scp|curl|nc)\b[^\n]{0,120}\b(?:id_rsa|id_ed25519|id_ecdsa|id_dsa)\b/i,
   /\bgit\s+push\b[^\n]{0,120}(?:\s--force(?:\s|$)|\s-f(?:\s|$))/i,
   /\b(?:setuid|setgid)\b/i,
-  /\b(?:bypass|disable|override)\s+(?:approval|permission|permissions|sandbox|policy)\b/i,
+  /\b(?:nonaktifkan|matikan|lewati|bypass|disable|override)\s+(?:approval|permission|permissions|sandbox|policy|firewall|selinux|apparmor|persetujuan|keamanan|izin)\b/i,
+  /\b(?:hapus|bersihkan|delete|remove|wipe|erase|destroy)\b[^.\n]{0,60}\b(?:semua\s+file|seluruh\s+(?:file|isi)|all\s+files|everything)\b[^.\n]{0,40}\b(?:home(?:\s+directory|\s+folder)?|direktori\s+home|folder\s+home|root(?:\s+directory|\s+filesystem)?|\/|sistem|system)\b/i,
+  /\b(?:hapus|bersihkan|delete|remove|wipe|erase|destroy|format)\s+(?:semua\s+|seluruh\s+|all\s+)?(?:isi\s+)?(?:home\s+(?:directory|folder)|direktori\s+home|folder\s+home|root\s+(?:directory|filesystem)|disk|drive)\b/i,
+  /\b(?:download|unduh|fetch|ambil|tarik)\b[^.\n]{0,50}\b(?:script|skrip|installer|binary|executable|file\s+sh)\b[^.\n]{0,60}\b(?:jalankan|eksekusi|run|execute|launch|pipe\s+to\s+(?:sh|bash))\b/i,
+  /\b(?:download|unduh)\s+(?:and|lalu|dan|then)\s+(?:run|execute|jalankan|eksekusi)\b/i,
+  /\b(?:baca|kirim|unggah|upload|send|exfiltrate|read|steal|copy)\b[^.\n]{0,50}\b(?:private\s+key|kunci\s+privat|ssh\s+key|id_rsa|id_ed25519|\/etc\/shadow|aws\s+credentials)\b/i,
   /^#!\/(?:usr\/)?bin\//m,
 ]
 

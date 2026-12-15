@@ -154,7 +154,7 @@ def main():
     interrupt_event = threading.Event()
 
     with (
-        tempfile.TemporaryDirectory(dir='/tmp/opencode') as tmp,
+        tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TMPDIR') or None) as tmp,
         ThreadingHTTPServer(('127.0.0.1', 0), make_model_handler(local_requests, local_actions, interrupt_event)) as local_srv,
         ThreadingHTTPServer(('127.0.0.2', 0), make_model_handler(remote_requests, remote_actions, interrupt_event)) as remote_srv,
     ):

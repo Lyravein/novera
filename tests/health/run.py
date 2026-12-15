@@ -18,7 +18,7 @@ def stop(proc):
             proc.wait()
 
 
-with tempfile.TemporaryDirectory(dir='/tmp/opencode') as tmp:
+with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TMPDIR') or None) as tmp:
     home = Path(tmp)
     project = home / 'project'
     trace = home / 'trace'

@@ -114,7 +114,7 @@ def main():
     remote_actions = []
 
     with (
-        tempfile.TemporaryDirectory(dir='/tmp/opencode') as tmp,
+        tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TMPDIR') or None) as tmp,
         ThreadingHTTPServer(('127.0.0.1', 0), make_model_handler(local_requests, local_actions)) as local_srv,
         ThreadingHTTPServer(('127.0.0.2', 0), make_model_handler(remote_requests, remote_actions)) as remote_srv,
     ):

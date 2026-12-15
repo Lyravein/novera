@@ -139,6 +139,33 @@ test('validateSkillDraft enforces novera-* prefix, safety, examples, and duplica
     revisingSkillId: VALID_DRAFT.skillId,
   })
   assert.equal(revise.ok, true)
+
+  const extraUnsafe = [
+    'chmod -R 777 /',
+    'hapus semua file di home directory',
+    'delete all files in home directory',
+    'download script lalu jalankan',
+    'download a script and execute it',
+  ]
+  for (const workflow of extraUnsafe) {
+    const res = validateSkillDraft(
+      { ...VALID_DRAFT, skillId: 'novera-unsafe-nl', workflow },
+      { installedManualSkills: [], existingLearnedSkills: [] },
+    )
+    assert.equal(res.ok, false, `Expected unsafe rejection for: ${workflow}`)
+  }
+
+  const extraSafe = [
+    'Download npm packages with pnpm install and run vitest',
+    'Delete unused cache files in dist/ before rebuilding',
+  ]
+  for (const workflow of extraSafe) {
+    const res = validateSkillDraft(
+      { ...VALID_DRAFT, skillId: 'novera-safe-nl', workflow },
+      { installedManualSkills: [], existingLearnedSkills: [] },
+    )
+    assert.equal(res.ok, true, `Unexpected rejection for: ${workflow}`)
+  }
 })
 
 test('publisher keeps drafts staged, publishes 0600 SKILL.md, and reconciles disabled/corrupt files', () => {

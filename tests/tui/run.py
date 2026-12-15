@@ -2,7 +2,7 @@ import json, os, pty, re, select, socket, subprocess, tempfile, termios, time
 from pathlib import Path
 
 src=Path(__file__).resolve().parent
-with tempfile.TemporaryDirectory(dir='/tmp/opencode') as tmp:
+with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TMPDIR') or None) as tmp:
     root=Path(tmp)
     a=root/'a'
     env=dict(HOME=tmp,PATH='/usr/bin',TERM='xterm-256color',LANG='C.UTF-8',TMPDIR=tmp,

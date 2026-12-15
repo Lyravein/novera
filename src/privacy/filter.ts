@@ -40,15 +40,21 @@ function hasCardNumber(text: string): boolean {
 }
 
 const NATURAL_CREDENTIAL_RE =
-  /\b(kata\s+sandi|sandi|password|passwd|passphrase|api\s+key|secret\s+key|access\s+key|access\s+token|refresh\s+token|private\s+key|client\s+secret)(nya)?\b/gi
-const NATURAL_PIN_RE = /\b(pin|otp|cvv|cvc)(nya)?\b/gi
-const NIK_KEYWORD_RE = /\b(?:nik|no\.?\s*ktp|nomor\s+ktp)\b/gi
-const NPWP_KEYWORD_RE = /\bnpwp\b/gi
+  /\b(kata\s+sandi|sandi|password|passwd|passphrase|api\s+key|apikey|kunci\s+api|kunci\s+rahasia|secret\s+key|access\s+key|access\s+token|refresh\s+token|auth\s+token|bearer\s+token|session\s+token|private\s+key|client\s+secret|kredensial|credential|token|secret)(nya|ku|mu)?\b/gi
+const NATURAL_PIN_RE = /\b(pin|otp|cvv|cvc)(nya|ku|mu)?\b/gi
+const NIK_KEYWORD_RE = /\b(?:nik|no\.?\s*ktp|nomor\s+ktp)(?:nya|ku|mu)?\b/gi
+const NPWP_KEYWORD_RE = /\bnpwp(?:nya|ku|mu)?\b/gi
 const PROSE_STOPWORDS = new Set([
   'in', 'is', 'are', 'or', 'and', 'the', 'for', 'to', 'of', 'with', 'from', 'into', 'via',
   'di', 'ke', 'dari', 'dan', 'atau', 'untuk', 'dengan', 'yang', 'tidak', 'jangan', 'bukan',
+  'adalah', 'yaitu', 'itu', 'ini', 'sudah', 'belum', 'harus', 'bisa', 'akan', 'masih', 'perlu',
+  'was', 'were', 'will', 'must', 'should', 'can', 'not',
   'hashing', 'hash', 'storage', 'rotation', 'policy', 'policies', 'variable', 'variables',
   'env', 'environment', 'file', 'files', 'manager', 'prompt', 'prompts', 'header', 'headers',
+  'budget', 'count', 'counts', 'limit', 'limits', 'usage', 'window', 'size', 'length',
+  'estimate', 'estimates', 'filter', 'filters', 'scanner', 'scanning', 'check', 'checks',
+  'detection', 'leak', 'leaks', 'redaction', 'validation', 'expired', 'revoked', 'scope', 'scopes',
+  'auth', 'refresh', 'access', 'bearer', 'session',
 ])
 
 function stripTrailingPunct(token: string): string {
