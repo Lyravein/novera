@@ -1,55 +1,164 @@
+<div align="center">
+
 # Novera
 
 **Remember. Learn. Evolve.**
 
-Novera is a local-first memory, session continuity, adaptive learning, and skill evolution engine for AI coding agents. Its host-independent core (`src/storage/`, `src/retrieval/`, `src/learning/`, `src/skills/`, `src/continuity/`, `src/privacy/`, `src/backup/`, `src/diagnostics/`, `src/integrations/`) is separated from the **OpenCode V2** adapter (`src/adapters/opencode/`, `src/server.ts`, `src/tui.ts`, `src/rpc.ts`) so additional agent hosts can reuse the core engine without rewriting domain logic.
+Local-first memory, session continuity, adaptive learning, and skill evolution engine for AI coding agents.
 
-## Features (Stages 0-5)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square)](LICENSE)
+[![TypeScript: ESM](https://img.shields.io/badge/TypeScript-ESM-3178C6?style=flat-square)](package.json)
+[![Storage: SQLite + FTS5](https://img.shields.io/badge/Storage-SQLite%20%2B%20FTS5%20(v7)-003B57?style=flat-square)](docs/03-storage.md)
+[![Adapter: OpenCode V2](https://img.shields.io/badge/Adapter-OpenCode%20V2%20(2.5.1)-111827?style=flat-square)](docs/02-opencode.md)
+[![Linux x64: Verified](https://img.shields.io/badge/Linux%20x64-Verified-16A34A?style=flat-square)](#platform-support)
 
-- **Scoped SQLite + FTS5 memory:** Versioned SQLite schema (v1-v7) with WAL mode, `0700`/`0600` path permissions, and transactional pre-migration snapshots.
-- **Privacy-first local owner-only IPC:** Out-of-band `0600` Unix domain socket control channel with single-use preview/commit approvals, revision drift checks, and revocable outbound disclosure grants.
-- **Zero-dependency portable backups:** Pure TypeScript ZIP export, archive validation, and transactional restore with preserved exclusions and grants.
-- **Worktree-isolated continuity:** Secret-filtered handoff checkpoints, compaction staging, and bounded 30-day historical session import with cursor persistence and fork deduplication.
-- **Adaptive learning and reflection:** Failure-to-recovery episode capture, single-concurrency leased reflection with deterministic offline fallback, verified-free model selection (`auto`, `custom`, `local`, `offline`), and retention sweeps.
-- **Safe skill evolution:** Learned skill versioning (active + 5 versions) with automatic rollback/disable, plus manual-skill SHA-256 companion guidance without modifying manual or third-party skills.
-- **Bilingual retrieval and diagnostics:** Bidirectional Indonesian-English query expansion, weighted relevance ranking with noise cutoff, optional read-only Graphify integration, and `/novera stats` / sanitized `/novera report`.
+[Overview](#overview) · [Architecture](#architecture) · [Features](#features) · [Verification](#verification-snapshot) · [Quick Start](#quick-start) · [Commands](#tui-commands) · [Platform Support](#platform-support) · [Docs](#documentation)
 
-## TUI `/novera` Commands
+</div>
 
-| Command after `/novera` | Purpose |
-|---|---|
-| No arguments, `status`, `stats` | Overview, learning state, retrieval latency p50/p95, token estimates, unknown outcomes, Graphify status, platform support, and 7-day trends |
-| `memory`, `remember`, `edit`, `recall`, `forget`, `grants` | Search, inspect provenance and relevance, edit, add, delete memories, or manage disclosure grants |
-| `reflect`, `learn` | Trigger pending reflection or inspect/invalidate learned procedures |
-| `skills` | Inspect versions, promote drafts, rollback, disable, or revalidate companion guidance |
-| `handoff`, `resume` | Capture, resume, and complete worktree-scoped checkpoints |
-| `settings` | Configure inference mode (`auto`, `custom`, `local`, `offline`), learning pause, local-only remote chat, and retention cleanup |
-| `backup`, `backups`, `restore`, `export`, `import` | Portable ZIP backup/restore and bounded historical import |
-| `doctor`, `report` | Lightweight health report (`doctor`) and sanitized aggregate summary without memory text, secrets, or paths (`report`) |
+---
 
-## Platform Support Status
+## Overview
 
-- **`linux-x64`:** Verified on CachyOS x64 with OpenCode 2.5.1 (`npm test`, `npm run eval`).
-- **`linux-arm64`, `darwin`, `win32`, `wsl2`:** Unverified; private controls remain locked on non-Linux hosts.
-- **Remote / paired clients:** Host-mediated remote approval is not yet available in OpenCode 2.5.1, so remote and paired clients remain locked (`controls: 'locked'`).
+Novera gives AI coding agents persistent cross-session memory, worktree-isolated session handoffs, adaptive reflection, and safe skill evolution without training model weights or running an external background daemon.
 
-## Development and Verification
+Its host-independent core engine (`src/storage/`, `src/retrieval/`, `src/learning/`, `src/skills/`, `src/continuity/`, `src/privacy/`, `src/backup/`, `src/diagnostics/`, `src/integrations/`) is separated cleanly from the **OpenCode V2** adapter (`src/adapters/opencode/`, `src/server.ts`, `src/tui.ts`, `src/rpc.ts`) so additional agent hosts can plug into Novera without rewriting domain logic.
 
-```bash
-npm install
-npm run build
-npm test
-npm run eval
-npm run test:live
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Hosts["Host Adapters"]
+    OC["OpenCode V2 Adapter (src/adapters/opencode/)"]
+    FH["Future Host Adapters (Planned)"]
+  end
+
+  subgraph Core["Novera Core Engine"]
+    MEM["Memory & Continuity"]
+    RET["Retrieval & Ranking"]
+    LRN["Adaptive Learning"]
+    SKL["Skill Evolution"]
+    PRV["Privacy & Approvals"]
+    BKP["ZIP Backup"]
+  end
+
+  subgraph State["Local State"]
+    DB["SQLite + FTS5 (WAL, 0600)"]
+    IPC["Owner-Only IPC (Unix Socket)"]
+    GRP["Graphify (Optional, Read-Only)"]
+  end
+
+  OC --> Core
+  FH -.-> Core
+  Core --> DB
+  PRV --> IPC
+  RET --> GRP
 ```
+
+| Layer | Paths | Responsibility |
+|---|---|---|
+| **Core Engine** | `src/storage/`, `src/retrieval/`, `src/learning/`, `src/skills/`, `src/continuity/`, `src/privacy/`, `src/backup/`, `src/diagnostics/`, `src/integrations/` | Host-independent persistence, FTS5 ranking, reflection, skill versioning, approvals, ZIP portability, diagnostics |
+| **OpenCode V2 Adapter & UI** | `src/adapters/opencode/`, `src/server.ts`, `src/tui.ts`, `src/rpc.ts`, `src/ui/`, `src/control/` | OpenCode lifecycle hooks, skill transform/reload, coarse health RPC, TUI `/novera` dialogs, local `0600` IPC |
+| **Tests & Documentation** | `tests/health/`, `tests/integration/`, `tests/evaluation/`, `docs/` | Unit, PTY, upgrade-snapshot, live multi-stage verification, and architecture specs |
+
+See [Module Architecture](docs/ARCHITECTURE.md) and [Production Architecture](docs/11-architecture.md) for full service boundaries.
+
+## Features
+
+| Area | Capabilities (Stages 0-5) |
+|---|---|
+| **Memory & Storage** | Scoped SQLite + FTS5 (`schema v1-v7`), WAL mode, `0700`/`0600` path permissions, transactional pre-migration snapshots (`v1->v7`..`v6->v7`). |
+| **Privacy & Approvals** | Out-of-band Linux `0600` Unix domain socket IPC, single-use preview/commit approvals with TTL & revision drift checks, revocable default-deny outbound disclosure grants, and secret filtering. |
+| **Continuity** | Worktree-isolated handoff checkpoints, native compaction preservation, model-switch budget scaling, and bounded 30-day historical import with cursor resume and fork deduplication. |
+| **Adaptive Learning** | Failure-to-recovery episode capture, single-concurrency leased reflection with deterministic offline fallback, verified-free model selection (`auto`, `custom`, `local`, `offline`), and retention sweeps. |
+| **Skill Evolution** | Learned skills (`novera-*`) with active + 5 versions and automatic rollback/disable on regression, plus SHA-256 manual-skill companion guidance without altering manual or third-party skills. |
+| **Retrieval & Diagnostics** | Bidirectional Indonesian-English query expansion, weighted relevance ranking (`MIN_RELEVANCE_SCORE = 0.22`), optional read-only Graphify integration, `/novera stats` trends, and privacy-sanitized `/novera report`. |
+
+## Verification Snapshot
+
+Measured on CachyOS x64 Linux with OpenCode 2.5.1 (`npm test` and `npm run eval`):
+
+| Metric | Verified Result |
+|---|---|
+| **Multilingual Recall (`npm run eval`)** | `4/4` with Novera vs `0/4` baseline (`0` irrelevant injections) |
+| **Warm FTS5 Latency (10,000 records)** | `p95 = 24 ms` (`< 50 ms` target) |
+| **Offline Extra Model Calls** | `0` |
+| **Automated Test Suite (`npm test`)** | `23/23` Node unit/eval tests + `tests/health/run.py` + `live-stage1.py` through `live-stage5.py` passed |
+
+## Quick Start
+
+1. Clone and build locally:
+
+   ```bash
+   git clone https://github.com/Lyravein/novera.git
+   cd novera
+   npm install
+   npm run build
+   ```
+
+2. Register the local directory in `~/.config/opencode/opencode.json`:
+
+   ```json
+   {
+     "plugin": [
+       "file:///path/to/novera"
+     ]
+   }
+   ```
+
+3. Launch `opencode` locally in any project directory and try:
+   - `/novera doctor` to verify server and SQLite readiness (`local-only`)
+   - `/novera remember` to save an explicit memory via preview and confirmation
+   - `/novera memory` to search stored project/global memories
+   - `/novera stats` to inspect retrieval latency, token estimates, and 7-day trends
+
+> [!NOTE]
+> Outbound disclosure to remote models is denied by default until explicitly granted via `/novera grants` or `/novera settings`. Novera stores its database separately under `$XDG_DATA_HOME/novera` (or `~/.local/share/novera`), so removing the plugin entry from `opencode.json` preserves your local data.
+
+## TUI Commands
+
+| Category | Subcommands after `/novera` | Purpose |
+|---|---|---|
+| **Overview** | *(none)*, `status`, `stats` | Learning state, retrieval latency p50/p95, token estimates, unknown outcomes, Graphify status, platform support, and 7-day trends |
+| **Memory & Privacy** | `memory`, `remember`, `edit`, `recall`, `forget`, `grants` | Search, inspect provenance/relevance, add, edit, delete memories, or manage outbound disclosure grants |
+| **Learning** | `reflect`, `learn` | Trigger pending reflection or inspect and invalidate learned procedures |
+| **Skills** | `skills` | Inspect versions, promote drafts, rollback, disable, or revalidate manual-skill companion guidance |
+| **Continuity** | `handoff`, `resume` | Capture, resume, and complete worktree-scoped checkpoints |
+| **Settings** | `settings` | Configure inference mode (`auto`, `custom`, `local`, `offline`), learning pause, local-only remote chat, and retention cleanup |
+| **Portability** | `backup`, `backups`, `restore`, `export`, `import` | Portable ZIP backup/restore and bounded 30-day historical import |
+| **Diagnostics** | `doctor`, `report` | Lightweight health checks (`doctor`) and sanitized aggregate summary without memory text, secrets, or paths (`report`) |
+
+## Platform Support
+
+| Target | Status | Notes |
+|---|---|---|
+| `linux-x64` | **Verified** | Tested on CachyOS x64 with OpenCode 2.5.1 (`npm test`, `npm run eval`) |
+| `linux-arm64` | Unverified / Locked | Private controls remain locked until verified on target hardware |
+| `darwin` (macOS) | Unverified / Locked | Private controls remain locked until verified on macOS |
+| `win32` / `wsl2` | Unverified / Locked | Private controls remain locked until verified on Windows / WSL2 |
+| Remote / Paired Clients | Locked | Host-mediated remote approval is not available in OpenCode 2.5.1 (`controls: 'locked'`) |
+
+## Development
+
+| Script | Purpose |
+|---|---|
+| `npm run build` | Compile TypeScript (`src/` to `dist/`) |
+| `npm test` | Build and run all 23 Node tests, PTY/upgrade-snapshot suite (`tests/health/run.py`), and live Stages 1-5 |
+| `npm run eval` | Build and run the multilingual retrieval vs baseline evaluation harness |
+| `npm run test:live` | Build and run `tests/integration/live-stage1.py` through `live-stage5.py` |
 
 ## Documentation
 
-- [Session handoff and index](docs/START-HERE.md)
-- [Module architecture](docs/ARCHITECTURE.md)
-- [Product decisions A-S](docs/01-decisions.md)
-- [Engineering roadmap](docs/10-roadmap.md)
-- [Production architecture](docs/11-architecture.md)
+| Document | Topic |
+|---|---|
+| [Session Handoff & Index](docs/START-HERE.md) | Current state, verification summary, and topic index |
+| [Module Architecture](docs/ARCHITECTURE.md) | One-line responsibility index for every module under `src/` |
+| [Product Decisions A-S](docs/01-decisions.md) | Core product defaults, scope, and privacy boundaries |
+| [OpenCode Contracts](docs/02-opencode.md) | OpenCode 2.5.1 API findings, lifecycle hooks, and distribution probes |
+| [Storage & Runtime](docs/03-storage.md) | SQLite schema (v1-v7), FTS5, permissions, and snapshots |
+| [TUI & Doctor](docs/08-doctor.md) | Authorization design, local owner-only IPC, and `/novera` commands |
+| [Engineering Roadmap](docs/10-roadmap.md) | Stage 0-5 milestones, evidence, and research influences |
+| [Production Architecture](docs/11-architecture.md) | Service ownership, data flows, and transaction rules |
 
 ## License
 
