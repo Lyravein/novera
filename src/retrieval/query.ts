@@ -10,7 +10,7 @@ export function sanitizeReferenceLine(text: string): string {
   return text
     .replace(/<\s*\/\s*novera-reference\b[^>]*>/gi, '[escaped-novera-reference-close]')
     .replace(/<\s*novera-reference\b[^>]*>/gi, '[escaped-novera-reference-open]')
-    .replace(/<\s*\/?\s*novera-reference/gi, '[escaped-novera-reference]')
+    .replace(/<\s*(?:\/\s*)?novera-reference/gi, '[escaped-novera-reference]')
 }
 
 const STOP_WORDS = new Set([

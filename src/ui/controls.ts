@@ -101,6 +101,32 @@ async function confirmAndCommit(
   return res.code === 'stale' ? 'stale' : 'unavailable'
 }
 
+async function previewAndCommitMemory(
+  ctx: TuiContext,
+  client: LocalControlClient,
+  payload: Record<string, unknown>,
+  successMessage: string,
+  signal: AbortSignal,
+  initialLoc: string,
+): Promise<void> {
+  const prev = await client.request<PreviewData>('preview', payload, signal)
+  if (!prev.ok) {
+    if (!signal.aborted && isSameLocation(ctx, initialLoc)) {
+      ctx.ui.toast.show({
+        message: prev.code === 'rejected'
+          ? 'Memory rejected by privacy filter'
+          : 'Private controls unavailable',
+      })
+    }
+    return
+  }
+  const outcome = await confirmAndCommit(ctx, client, prev.data, signal, initialLoc)
+  if (signal.aborted || !isSameLocation(ctx, initialLoc)) return
+  if (outcome === 'committed') ctx.ui.toast.show({ message: successMessage, variant: 'success' })
+  else if (outcome === 'stale') ctx.ui.toast.show({ message: 'Memory changed before confirm; retry' })
+  else if (outcome === 'unavailable') ctx.ui.toast.show({ message: 'Private controls unavailable' })
+}
+
 export type PrivateCommand =
   | 'memory'
   | 'remember'
@@ -207,27 +233,19 @@ export async function runPrivateCommand(
         placeholder: 'Enter a concise preference or project note...',
       })
       if (!text || signal.aborted || !isSameLocation(ctx, initialLoc)) return
-      const prev = await client.request<PreviewData>('preview', {
-        type: 'remember',
-        scopeKind: 'project',
-        kind: 'note',
-        body: text,
-      }, signal)
-      if (!prev.ok) {
-        if (!signal.aborted && isSameLocation(ctx, initialLoc)) {
-          ctx.ui.toast.show({
-            message: prev.code === 'rejected'
-              ? 'Memory rejected by privacy filter'
-              : 'Private controls unavailable',
-          })
-        }
-        return
-      }
-      const outcome = await confirmAndCommit(ctx, client, prev.data, signal, initialLoc)
-      if (signal.aborted || !isSameLocation(ctx, initialLoc)) return
-      if (outcome === 'committed') ctx.ui.toast.show({ message: 'Memory saved', variant: 'success' })
-      else if (outcome === 'stale') ctx.ui.toast.show({ message: 'Memory changed before confirm; retry' })
-      else if (outcome === 'unavailable') ctx.ui.toast.show({ message: 'Private controls unavailable' })
+      await previewAndCommitMemory(
+        ctx,
+        client,
+        {
+          type: 'remember',
+          scopeKind: 'project',
+          kind: 'note',
+          body: text,
+        },
+        'Memory saved',
+        signal,
+        initialLoc,
+      )
       return
     }
 
@@ -298,26 +316,19 @@ export async function runPrivateCommand(
         value: selected.body,
       })
       if (!updated || signal.aborted || !isSameLocation(ctx, initialLoc)) return
-      const prev = await client.request<PreviewData>('preview', {
-        type: 'edit',
-        ...scope,
-        fact: selected.fact,
-        body: updated,
-      }, signal)
-      if (!prev.ok) {
-        if (!signal.aborted && isSameLocation(ctx, initialLoc)) {
-          ctx.ui.toast.show({
-            message: prev.code === 'rejected'
-              ? 'Memory rejected by privacy filter'
-              : 'Private controls unavailable',
-          })
-        }
-        return
-      }
-      const outcome = await confirmAndCommit(ctx, client, prev.data, signal, initialLoc)
-      if (signal.aborted || !isSameLocation(ctx, initialLoc)) return
-      if (outcome === 'committed') ctx.ui.toast.show({ message: 'Memory updated', variant: 'success' })
-      else if (outcome === 'stale') ctx.ui.toast.show({ message: 'Memory changed before confirm; retry' })
+      await previewAndCommitMemory(
+        ctx,
+        client,
+        {
+          type: 'edit',
+          ...scope,
+          fact: selected.fact,
+          body: updated,
+        },
+        'Memory updated',
+        signal,
+        initialLoc,
+      )
       return
     }
 

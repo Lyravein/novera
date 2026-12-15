@@ -86,7 +86,8 @@ async function resolveVerifiedSocket(
 
   const uid = process.getuid()
   const infoSignal = AbortSignal.any([signal, AbortSignal.timeout(2000)])
-  const baseUrl = endpoint.url.replace(/\/+$/, '')
+  let baseUrl = endpoint.url
+  while (baseUrl.endsWith('/')) baseUrl = baseUrl.slice(0, -1)
 
   let info: { pid?: unknown; hostname?: unknown; urls?: unknown }
   try {
