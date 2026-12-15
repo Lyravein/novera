@@ -1,0 +1,6 @@
+{
+  "name":"novera-tui-probe", "version":"0.0.1", "type":"module", "private":true,
+  "exports":{".":"./server.js","./tui":"./tui.tsx"},
+  "files":["server.js","rpc.js","tui.tsx"],
+  "dependencies":{"@opencode/plugin":"2.5.1"}
+}

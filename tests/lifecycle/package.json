@@ -1,0 +1,9 @@
+{
+  "name": "novera-lifecycle-probe",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "exports": "./server.js",
+  "files": ["server.js"],
+  "dependencies": {"@opencode/plugin": "2.5.1"}
+}

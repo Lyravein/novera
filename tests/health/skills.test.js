@@ -1,0 +1,203 @@
+import assert from 'node:assert/strict'
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { reconcileCompanions, selectCompanionLines } from '../../dist/skills/companions.js'
+import {
+  publishedSkillPath,
+  publishSkillAtomically,
+  reconcilePublishedSkills,
+  stageSkillDraft,
+} from '../../dist/skills/publisher.js'
+import { fingerprintContent, validateSkillDraft } from '../../dist/skills/validator.js'
+
+const VALID_DRAFT = {
+  skillId: 'novera-pytest-recovery',
+  name: 'Pytest Recovery Workflow',
+  description: 'Recover failing vitest runs by switching to pytest cleanly.',
+  trigger: 'When vitest fails on a Python-backed repository test run.',
+  prerequisites: 'Repository contains pytest configuration and passing environment.',
+  workflow: '1. Inspect test runner failure. 2. Execute pytest with clean environment. 3. Verify exit code 0.',
+  exceptions: 'Do not switch runners if the user explicitly requested vitest.',
+  verification: 'Confirm pytest exits 0 without skipped assertions.',
+  positiveExamples: ['vitest fails with missing module -> run pytest and confirm pass'],
+  negativeExamples: ['user asks to debug vitest config -> do not switch to pytest'],
+  evidenceRefs: ['obs-1'],
+}
+
+test('validateSkillDraft enforces novera-* prefix, safety, examples, and duplicate rejection', () => {
+  const manual = [
+    {
+      id: 'manual-lint',
+      name: 'Manual Lint Workflow',
+      description: 'Run eslint across TypeScript files cleanly.',
+      content: 'Run eslint across TypeScript files cleanly before committing.',
+    },
+  ]
+
+  const ok = validateSkillDraft(VALID_DRAFT, {
+    installedManualSkills: manual,
+    existingLearnedSkills: [],
+  })
+  assert.equal(ok.ok, true)
+  if (ok.ok) {
+    assert.ok(ok.markdown.includes('## Verification'))
+    assert.equal(ok.contentHash.length, 64)
+  }
+
+  const badId = validateSkillDraft({ ...VALID_DRAFT, skillId: 'manual-lint' }, {
+    installedManualSkills: manual,
+    existingLearnedSkills: [],
+  })
+  assert.equal(badId.ok, false)
+
+  const secret = validateSkillDraft(
+    { ...VALID_DRAFT, workflow: 'API_KEY=CANARY_SKILL_SECRET pytest' },
+    { installedManualSkills: manual, existingLearnedSkills: [] },
+  )
+  assert.equal(secret.ok, false)
+  if (!secret.ok) assert.equal(secret.code, 'rejected')
+
+  const unsafe = validateSkillDraft(
+    { ...VALID_DRAFT, workflow: 'sudo chmod +s /usr/bin/pytest' },
+    { installedManualSkills: manual, existingLearnedSkills: [] },
+  )
+  assert.equal(unsafe.ok, false)
+  if (!unsafe.ok) assert.equal(unsafe.reason, 'unsafe_directive')
+
+  const dupManual = validateSkillDraft(
+    {
+      ...VALID_DRAFT,
+      skillId: 'novera-lint-clone',
+      name: 'Manual Lint Workflow',
+      description: 'Run eslint across TypeScript files cleanly.',
+      workflow: 'Run eslint across TypeScript files cleanly before committing.',
+    },
+    { installedManualSkills: manual, existingLearnedSkills: [] },
+  )
+  assert.equal(dupManual.ok, false)
+  if (!dupManual.ok) assert.equal(dupManual.reason, 'duplicate_manual')
+
+  const dupLearned = validateSkillDraft(
+    { ...VALID_DRAFT, skillId: 'novera-pytest-copy' },
+    {
+      installedManualSkills: manual,
+      existingLearnedSkills: [
+        {
+          skillId: VALID_DRAFT.skillId,
+          name: VALID_DRAFT.name,
+          description: VALID_DRAFT.description,
+          workflow: VALID_DRAFT.workflow,
+          triggerText: VALID_DRAFT.trigger,
+        },
+      ],
+    },
+  )
+  assert.equal(dupLearned.ok, false)
+  if (!dupLearned.ok) assert.equal(dupLearned.reason, 'duplicate_learned')
+
+  // Revising the same owned skill is allowed
+  const revise = validateSkillDraft(VALID_DRAFT, {
+    installedManualSkills: manual,
+    existingLearnedSkills: [
+      {
+        skillId: VALID_DRAFT.skillId,
+        name: VALID_DRAFT.name,
+        description: VALID_DRAFT.description,
+        workflow: VALID_DRAFT.workflow,
+        triggerText: VALID_DRAFT.trigger,
+      },
+    ],
+    revisingSkillId: VALID_DRAFT.skillId,
+  })
+  assert.equal(revise.ok, true)
+})
+
+test('publisher keeps drafts staged, publishes 0600 SKILL.md, and reconciles disabled/corrupt files', () => {
+  const root = mkdtempSync(join(tmpdir(), 'novera-skill-pub-'))
+  try {
+    const scope = '11111111-1111-4111-8111-111111111111'
+    const staged = stageSkillDraft(root, scope, 'novera-test-skill', 1, '# Draft\n')
+    assert.ok(staged.includes('/staging/'))
+    assert.equal(existsSync(publishedSkillPath(root, scope, 'novera-test-skill')), false)
+
+    const pub = publishSkillAtomically(root, scope, 'novera-test-skill', '# Active v1\n')
+    assert.equal(lstatSync(pub).mode & 0o777, 0o600)
+    assert.equal(readFileSync(pub, 'utf8'), '# Active v1\n')
+
+    reconcilePublishedSkills(root, scope, [
+      {
+        skillId: 'novera-test-skill',
+        content: '# Active v2\n',
+        contentHash: fingerprintContent('# Active v2\n'),
+      },
+    ])
+    assert.equal(readFileSync(pub, 'utf8'), '# Active v2\n')
+
+    reconcilePublishedSkills(root, scope, [])
+    assert.equal(existsSync(pub), false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('reconcileCompanions detects manual updates, missing skills, and gates surface lines', () => {
+  const scope = '11111111-1111-4111-8111-111111111111'
+  const origContent = 'Original manual skill body'
+  let companions = [
+    {
+      id: 'c1',
+      scope,
+      targetSkillId: 'manual-lint',
+      targetFingerprint: fingerprintContent(origContent),
+      guidance: 'Pass --max-warnings=0 in CI runs.',
+      triggerTerms: ['lint', 'eslint'],
+      status: 'active',
+      createdAt: 1000,
+      updatedAt: 1000,
+    },
+  ]
+
+  const store = {
+    listCompanions: (_s, opts) => companions.filter((c) => !opts?.statuses || opts.statuses.includes(c.status)),
+    setCompanionStatus: (_s, targetId, status) => {
+      const c = companions.find((x) => x.targetSkillId === targetId)
+      if (!c || c.status === status) return false
+      c.status = status
+      return true
+    },
+  }
+
+  // Matching fingerprint stays active and surfaces
+  reconcileCompanions({
+    store,
+    scope,
+    installedManualSkills: [{ id: 'manual-lint', name: 'manual-lint', content: origContent }],
+  })
+  assert.equal(companions[0].status, 'active')
+  assert.equal(
+    selectCompanionLines({ store, scope, queryTerms: ['lint'], maxChars: 300 }).length,
+    1,
+  )
+
+  // Updated manual content -> needs_revalidation and stops surfacing
+  reconcileCompanions({
+    store,
+    scope,
+    installedManualSkills: [{ id: 'manual-lint', name: 'manual-lint', content: 'Changed body' }],
+  })
+  assert.equal(companions[0].status, 'needs_revalidation')
+  assert.equal(
+    selectCompanionLines({ store, scope, queryTerms: ['lint'], maxChars: 300 }).length,
+    0,
+  )
+
+  // Missing manual skill -> suspended
+  reconcileCompanions({ store, scope, installedManualSkills: [] })
+  assert.equal(companions[0].status, 'suspended')
+  assert.equal(
+    selectCompanionLines({ store, scope, queryTerms: ['lint'], maxChars: 300 }).length,
+    0,
+  )
+})

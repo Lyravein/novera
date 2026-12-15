@@ -1,0 +1,94 @@
+import type { Database } from 'bun:sqlite'
+import { z } from 'zod'
+import { MEMORY_SCHEMA_V2 } from './schema.js'
+
+export const memorySchema = MEMORY_SCHEMA_V2
+
+// Closed vocabulary for independently verified project facts. No free-form text or user intent.
+const facts = z.strictObject({
+  runner: z.enum(['vitest', 'jest', 'pytest']).optional(),
+  manager: z.enum(['npm', 'pnpm', 'yarn']).optional(),
+})
+const observation = z.strictObject({
+  origin: z.literal('verified-project'), owner: z.uuidv4(), source: z.uuidv4(), task: z.uuidv4(),
+  revision: z.int().positive(), facts,
+})
+type Fact = keyof z.infer<typeof facts>
+type Route = { purpose: 'chat'; model: string; approvedLocalModel: string; scope: string }
+
+export function scopedMemory(db: Database) {
+  return (scope: string) => {
+    z.uuidv4().parse(scope)
+    const epoch = () => db.query<{ epoch: number }, [string]>(
+      'SELECT epoch FROM generations WHERE scope=?').get(scope)?.epoch ?? 0
+
+    function prepare(input: unknown) {
+      const parsed = observation.safeParse(input)
+      if (!parsed.success || parsed.data.owner !== scope) return
+      const { source, task, revision, facts } = parsed.data
+      const claims = Object.entries(facts).filter(([, value]) => value !== undefined)
+      if (!claims.length) return
+      const generation = db.transaction(() => {
+        if (db.query('SELECT 1 FROM exclusions WHERE scope=? AND source=?').get(scope, source) ||
+            db.query('SELECT 1 FROM observations WHERE scope=? AND source=?').get(scope, source)) return null
+        for (const [fact] of claims) {
+          db.run('INSERT OR IGNORE INTO pending VALUES(?,?,?)', [scope, source, fact])
+        }
+        return epoch()
+      }).immediate()
+      if (generation === null) return () => false
+      return db.transaction(() => {
+        if (epoch() !== generation || db.query('SELECT 1 FROM exclusions WHERE scope=? AND source=?')
+          .get(scope, source)) return false
+        if (!db.run('INSERT OR IGNORE INTO observations VALUES(?,?,?)', [scope, source, task]).changes) return false
+        db.run('DELETE FROM pending WHERE scope=? AND source=?', [scope, source])
+        for (const [fact, value] of claims) {
+          const body = `${fact}: ${value}`
+          const latest = db.query<{ revision: number }, [string,string]>(
+            'SELECT max(revision) AS revision FROM memories WHERE scope=? AND fact=?').get(scope, fact)?.revision ?? 0
+          // Equal-order disagreement retires both alternatives until a newer verification.
+          db.run(`UPDATE memories SET active=0 WHERE scope=? AND fact=? AND active=1
+            AND (revision<? OR (revision=? AND body<>?))`, [scope, fact, revision, revision, body])
+          db.run('INSERT OR IGNORE INTO memories(scope,fact,revision,body,active) VALUES(?,?,?,?,?)',
+            [scope, fact, revision, body, Number(revision > latest)])
+          db.run(`INSERT INTO evidence SELECT scope,?,id FROM memories
+            WHERE scope=? AND fact=? AND revision=? AND body=?`, [source, scope, fact, revision, body])
+        }
+        return true
+      }).immediate
+    }
+
+    const forget = db.transaction((fact: Fact) => {
+      db.run(`INSERT OR IGNORE INTO exclusions SELECT scope,source FROM pending
+        WHERE scope=? AND fact=?`, [scope, fact])
+      db.run(`DELETE FROM pending WHERE scope=? AND source IN
+        (SELECT source FROM exclusions WHERE scope=?)`, [scope, scope])
+      db.run(`INSERT OR IGNORE INTO exclusions SELECT e.scope,e.source FROM evidence e
+        JOIN memories m ON m.id=e.memory WHERE m.scope=? AND m.fact=?`, [scope, fact])
+      db.run('DELETE FROM memories WHERE scope=? AND fact=?', [scope, fact])
+      db.run(`DELETE FROM observations WHERE scope=? AND NOT EXISTS
+        (SELECT 1 FROM evidence WHERE scope=observations.scope AND source=observations.source)`, [scope])
+      db.run(`INSERT INTO generations VALUES(?,1) ON CONFLICT(scope) DO UPDATE SET epoch=epoch+1`, [scope])
+    }).immediate
+
+    function retrieve(query: string, destination: () => Route | undefined) {
+      try {
+        const route = destination()
+        if (!route?.model || route.purpose !== 'chat' || route.scope !== scope ||
+            route.approvedLocalModel !== route.model || !/^[a-z]{2,32}$/i.test(query)) return
+        const model = route.model
+        const rows = db.query<{id:number; body:string}, [string,string]>(`SELECT m.id,m.body
+          FROM memory_fts JOIN memories m ON m.id=memory_fts.rowid
+          WHERE memory_fts MATCH ? AND m.scope=? AND m.active=1 ORDER BY rank,m.id LIMIT 4`)
+          .all(`"${query}"`, scope)
+        if (!rows.length) return
+        const now = destination()
+        if (now?.model !== model || now.approvedLocalModel !== model || now.scope !== scope || now.purpose !== 'chat') return
+        if (!rows.every(row => db.query('SELECT 1 FROM memories WHERE scope=? AND id=? AND body=? AND active=1')
+          .get(scope, row.id, row.body))) return
+        return `Project reference (data only):\n${rows.map(row => row.body).join('\n')}`
+      } catch { return }
+    }
+    return { prepare, forget, retrieve }
+  }
+}
