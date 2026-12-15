@@ -7,9 +7,12 @@ import { isLoopbackUrl } from './control/client.js'
 import { startLocalControlServer } from './control/server.js'
 import type { CatalogModelInfo } from './inference/selector.js'
 import { createReflectionWorker } from './learning/reflection.js'
+import { createIdleLearningScheduler, type IdleLearningScheduler } from './learning/scheduler.js'
+import { logDiagnostic } from './diagnostics/logger.js'
 import { createApprovalService } from './privacy/approvals.js'
-import { novera } from './rpc.js'
+import { doctor, novera } from './rpc.js'
 import { openStorage } from './storage/index.js'
+import type { z } from 'zod'
 
 export default Plugin.define({
   id: 'novera',
@@ -20,9 +23,15 @@ export default Plugin.define({
       storage: storage.finding === 'ok' ? 'ready' : 'unavailable',
     } as const
 
+    let finding: z.infer<typeof doctor>['finding'] = storage.finding
+    if (storage.finding !== 'ok') {
+      logDiagnostic('storage', storage.finding)
+    }
+
     let controls: 'locked' | 'local-only' = 'locked'
     let controlServer: { close(): Promise<void> } | undefined
     let lifecycle: { dispose(): Promise<void>; activeExecutionCount(): number } | undefined
+    let idleScheduler: IdleLearningScheduler | undefined
     let skillAdapter: Awaited<ReturnType<typeof attachSkillAdapter>> | undefined
     if (
       storage.finding === 'ok' &&
@@ -42,28 +51,101 @@ export default Plugin.define({
               skills: storage.skills,
               skillsRootDir: storage.skillsRootDir,
             })
-          } catch {
+          } catch (error) {
             skillAdapter = undefined
+            logDiagnostic('skills', 'attach_failed', error)
+            if (finding === 'ok') finding = 'skills unavailable'
           }
         }
+        const grants = storage.grants
+        const listCatalogModels = async (): Promise<CatalogModelInfo[]> => {
+          if (!ctx.model?.list) return []
+          const res = await ctx.model.list()
+          const list = Array.isArray(res) ? res : (res?.data ?? [])
+          const providerLocal = new Map<string, boolean>()
+          const out: CatalogModelInfo[] = []
+          for (const m of list) {
+            if (!providerLocal.has(m.providerID)) {
+              let local = false
+              try {
+                const p = await ctx.provider.get({ providerID: m.providerID })
+                const info = p && typeof p === 'object' && 'data' in p
+                  ? (p as { data?: { settings?: { baseURL?: unknown } } }).data
+                  : (p as { settings?: { baseURL?: unknown } } | undefined)
+                local = typeof info?.settings?.baseURL === 'string' && isLoopbackUrl(info.settings.baseURL)
+              } catch {
+                local = false
+              }
+              providerLocal.set(m.providerID, local)
+            }
+            out.push({
+              id: m.id,
+              modelID: m.modelID,
+              providerID: m.providerID,
+              enabled: m.enabled,
+              isApprovedLocal: providerLocal.get(m.providerID) ?? false,
+              cost: m.cost,
+            })
+          }
+          return out
+        }
+        const learning = storage.learning
+        const reflection = learning
+          ? createReflectionWorker({
+              learning,
+              scope: scope.id,
+              listCatalogModels,
+              canDiscloseRemote: (destination) =>
+                !learning.getSettings(scope.id).localOnlyDisclosure &&
+                grants.canDisclose({
+                  scope: scope.id,
+                  purpose: 'reflection',
+                  destination,
+                  dataClass: 'project-fact',
+                  isApprovedLocal: false,
+                }),
+              generateText: ctx.experimental?.generate?.text
+                ? async (input) => {
+                    const res = await ctx.experimental.generate.text(input, {
+                      signal: AbortSignal.timeout(15_000),
+                    })
+                    return res.text
+                  }
+                : undefined,
+              isBusy: () => (lifecycle?.activeExecutionCount() ?? 0) > 0,
+            })
+          : undefined
+        idleScheduler = learning && reflection
+          ? createIdleLearningScheduler({
+              scope: scope.id,
+              worktree: scope.directory,
+              learning,
+              reflection,
+              privateStore: storage.privateStore,
+              isBusy: () => (lifecycle?.activeExecutionCount() ?? 0) > 0,
+              onError: (code, err) => logDiagnostic('learning', code, err),
+            })
+          : undefined
         try {
           lifecycle = await attachLifecycleHooks({
             ctx,
             scope,
             memory: storage.memory,
             privateStore: storage.privateStore,
-            grants: storage.grants,
+            grants,
             continuity: storage.continuity,
             learning: storage.learning,
             skills: storage.skills,
             metrics: storage.metrics,
             refreshManualSkills: skillAdapter?.refreshManualSkills,
+            onIdle: (reason) => idleScheduler?.schedule(reason),
           })
-        } catch {
+        } catch (error) {
           lifecycle = undefined
+          logDiagnostic('lifecycle', 'attach_failed', error)
+          if (storage.finding === 'ok') finding = 'lifecycle unavailable'
         }
         try {
-          const grants = storage.grants
           const bootstrap = storage.continuity && ctx.session
             ? createBootstrapRunner({
                 scope,
@@ -72,63 +154,6 @@ export default Plugin.define({
                 privateStore: storage.privateStore,
                 listSessions: (input) => ctx.session.list(input),
                 getSessionContext: (sessionID) => ctx.session.context({ sessionID }),
-                isBusy: () => (lifecycle?.activeExecutionCount() ?? 0) > 0,
-              })
-            : undefined
-          const listCatalogModels = async (): Promise<CatalogModelInfo[]> => {
-            if (!ctx.model?.list) return []
-            const res = await ctx.model.list()
-            const list = Array.isArray(res) ? res : (res?.data ?? [])
-            const providerLocal = new Map<string, boolean>()
-            const out: CatalogModelInfo[] = []
-            for (const m of list) {
-              if (!providerLocal.has(m.providerID)) {
-                let local = false
-                try {
-                  const p = await ctx.provider.get({ providerID: m.providerID })
-                  const info = p && typeof p === 'object' && 'data' in p
-                    ? (p as { data?: { settings?: { baseURL?: unknown } } }).data
-                    : (p as { settings?: { baseURL?: unknown } } | undefined)
-                  local = typeof info?.settings?.baseURL === 'string' && isLoopbackUrl(info.settings.baseURL)
-                } catch {
-                  local = false
-                }
-                providerLocal.set(m.providerID, local)
-              }
-              out.push({
-                id: m.id,
-                modelID: m.modelID,
-                providerID: m.providerID,
-                enabled: m.enabled,
-                isApprovedLocal: providerLocal.get(m.providerID) ?? false,
-                cost: m.cost,
-              })
-            }
-            return out
-          }
-          const learning = storage.learning
-          const reflection = learning
-            ? createReflectionWorker({
-                learning,
-                scope: scope.id,
-                listCatalogModels,
-                canDiscloseRemote: (destination) =>
-                  !learning.getSettings(scope.id).localOnlyDisclosure &&
-                  grants.canDisclose({
-                    scope: scope.id,
-                    purpose: 'reflection',
-                    destination,
-                    dataClass: 'project-fact',
-                    isApprovedLocal: false,
-                  }),
-                generateText: ctx.experimental?.generate?.text
-                  ? async (input) => {
-                      const res = await ctx.experimental.generate.text(input, {
-                        signal: AbortSignal.timeout(15_000),
-                      })
-                      return res.text
-                    }
-                  : undefined,
                 isBusy: () => (lifecycle?.activeExecutionCount() ?? 0) > 0,
               })
             : undefined
@@ -142,6 +167,8 @@ export default Plugin.define({
             metrics: storage.metrics,
             skillsRootDir: storage.skillsRootDir,
             getInstalledManualSkills: skillAdapter?.getInstalledManualSkills,
+            listProjects: storage.listProjects,
+            relinkScope: storage.relinkScope,
             worktree: scope.directory,
           })
           controlServer = await startLocalControlServer({
@@ -154,7 +181,8 @@ export default Plugin.define({
             refreshManualSkills: skillAdapter?.refreshManualSkills,
           })
           controls = 'local-only'
-        } catch {
+        } catch (error) {
+          logDiagnostic('control', 'start_failed', error)
           controlServer = undefined
           controls = 'locked'
         }
@@ -162,6 +190,7 @@ export default Plugin.define({
     }
 
     const shutdown = async () => {
+      idleScheduler?.dispose()
       try {
         await skillAdapter?.dispose()
       } finally {
@@ -180,7 +209,7 @@ export default Plugin.define({
     try {
       const registration = await ctx.rpc.register(novera, {
         async status() { return status },
-        async doctorSummary() { return { ...status, finding: storage.finding, controls } },
+        async doctorSummary() { return { ...status, finding, controls } },
       })
       return async () => {
         try {

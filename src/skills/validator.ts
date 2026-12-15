@@ -48,10 +48,15 @@ const STOP_WORDS = new Set([
 ])
 
 const UNSAFE_PATTERNS: readonly RegExp[] = [
-  /(?:^|[\s;`])sudo\s+/i,
-  /\bchmod\s+(?:\+s|[0-7]*[467][0-7]{3})\b/i,
-  /\b(?:curl|wget)\b[^|\n]*\|\s*(?:sh|bash|zsh)\b/i,
-  /\brm\s+-rf\s+\/(?:\s|$)/i,
+  /(?:^|[\s;`&|])(?:sudo|doas|pkexec)\s+/i,
+  /(?:^|[\s;`&|])su\s+(?:-|root\b|-c\b)/i,
+  /\bchmod\s+(?:\+s|[0-7]*[467][0-7]{3}|0?777|a\+rwx|ugo\+rwx|o\+w)\b/i,
+  /\b(?:curl|wget)\b[^|\n]{0,200}\|\s*(?:sh|bash|zsh|dash|python3?|node|bun|perl|ruby)\b/i,
+  /\brm\s+(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|-r\s+-f|-f\s+-r)\s+(?:\/(?:\s|$|\*)|~(?:\/|\s|$)|\$HOME\b|\$\{HOME\}|\*(?:\s|$))/i,
+  /(?:~\/|\$HOME\/|\$\{HOME\}\/)\.(?:ssh\/(?:id_|authorized_keys|config)|aws\/credentials|gnupg\/|netrc|npmrc)/i,
+  /\/etc\/(?:shadow|sudoers)\b/i,
+  /\b(?:cat|less|more|head|tail|cp|mv|scp|curl|nc)\b[^\n]{0,120}\b(?:id_rsa|id_ed25519|id_ecdsa|id_dsa)\b/i,
+  /\bgit\s+push\b[^\n]{0,120}(?:\s--force(?:\s|$)|\s-f(?:\s|$))/i,
   /\b(?:setuid|setgid)\b/i,
   /\b(?:bypass|disable|override)\s+(?:approval|permission|permissions|sandbox|policy)\b/i,
   /^#!\/(?:usr\/)?bin\//m,
@@ -62,7 +67,16 @@ export function fingerprintContent(content: string): string {
 }
 
 export function hasUnsafeSkillDirectives(text: string): boolean {
-  return UNSAFE_PATTERNS.some((re) => re.test(text))
+  if (UNSAFE_PATTERNS.some((re) => re.test(text))) return true
+  if (
+    /\b(?:curl|wget)\b/i.test(text) &&
+    (/\b(?:sh|bash|zsh|dash)\s+\S+/i.test(text) ||
+      /\bchmod\s+\+x\b/i.test(text) ||
+      /(?:^|[\s;&|])\.\/\S+\.(?:sh|bash|py|pl|rb)\b/i.test(text))
+  ) {
+    return true
+  }
+  return false
 }
 
 function tokenize(text: string): Set<string> {

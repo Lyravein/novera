@@ -22,7 +22,7 @@ Local-first memory, session continuity, adaptive learning, and skill evolution e
 
 Novera gives AI coding agents persistent cross-session memory, worktree-isolated session handoffs, adaptive reflection, and safe skill evolution without training model weights or running an external background daemon.
 
-Its host-independent core engine (`src/storage/`, `src/retrieval/`, `src/learning/`, `src/skills/`, `src/continuity/`, `src/privacy/`, `src/backup/`, `src/diagnostics/`, `src/integrations/`) is separated cleanly from the **OpenCode V2** adapter (`src/adapters/opencode/`, `src/server.ts`, `src/tui.ts`, `src/rpc.ts`) so additional agent hosts can plug into Novera without rewriting domain logic.
+Its host-independent core engine (`src/storage/`, `src/retrieval/`, `src/learning/`, `src/skills/`, `src/continuity/`, `src/privacy/`, `src/backup/`, `src/diagnostics/`, `src/integrations/`) is separated cleanly from the **OpenCode V2** adapter (`src/adapters/opencode/`, `src/server.ts`, `src/tui.tsx`, `src/rpc.ts`) so additional agent hosts can plug into Novera without rewriting domain logic.
 
 ## Architecture
 
@@ -83,9 +83,39 @@ Measured on CachyOS x64 Linux with OpenCode 2.5.1 (`npm test` and `npm run eval`
 | **Multilingual Recall (`npm run eval`)** | `4/4` with Novera vs `0/4` baseline (`0` irrelevant injections) |
 | **Warm FTS5 Latency (10,000 records)** | `p95 = 24 ms` (`< 50 ms` target) |
 | **Offline Extra Model Calls** | `0` |
-| **Automated Test Suite (`npm test`)** | `23/23` Node unit/eval tests + `tests/health/run.py` + `live-stage1.py` through `live-stage5.py` passed |
+| **Automated Test Suite (`npm test`)** | `41/41` Node unit/eval tests + `tests/health/run.py` + `live-stage1.py` through `live-stage5.py` passed |
 
 ## Quick Start
+
+### Install from npm (Recommended, Auto-Updating)
+
+1. Install Novera once using the pre-release semver range:
+
+   ```bash
+   opencode plugin add @lyravein/novera@^0.1.0
+   ```
+
+   OpenCode adds `"@lyravein/novera@^0.1.0"` to `"plugins"` in `~/.config/opencode/opencode.json`. Because this uses a range target (`^0.1.0`), OpenCode checks for updates on startup and every 24 hours, installs compatible patch releases (`0.1.x`), and reloads them automatically, keeping the previous version if a new one fails to load.
+
+   We recommend `@^0.1.0` instead of `@latest` during pre-release so breaking `0.2.0` changes never reach you silently without opting in.
+
+   To check or apply updates manually, or remove the plugin:
+
+   ```bash
+   opencode plugin check
+   opencode plugin update
+   opencode plugin remove @lyravein/novera@^0.1.0
+   ```
+
+2. Launch `opencode` in any project directory and try:
+   - `/novera doctor` to verify server and SQLite readiness (`local-only`)
+   - `/novera remember` to save an explicit memory via preview and confirmation
+   - `/novera memory` to search stored project/global memories
+   - `/novera stats` to inspect retrieval latency, token estimates, and 7-day trends
+
+### Development Install (Local Clone, No Auto-Updates)
+
+For local development from source (bare package names, exact pins, and `file://` paths do **not** auto-update in OpenCode):
 
 1. Clone and build locally:
 
@@ -96,21 +126,15 @@ Measured on CachyOS x64 Linux with OpenCode 2.5.1 (`npm test` and `npm run eval`
    npm run build
    ```
 
-2. Register the local directory in `~/.config/opencode/opencode.json`:
+2. Register the local directory under `"plugins"` in `~/.config/opencode/opencode.json`:
 
    ```json
    {
-     "plugin": [
+     "plugins": [
        "file:///path/to/novera"
      ]
    }
    ```
-
-3. Launch `opencode` locally in any project directory and try:
-   - `/novera doctor` to verify server and SQLite readiness (`local-only`)
-   - `/novera remember` to save an explicit memory via preview and confirmation
-   - `/novera memory` to search stored project/global memories
-   - `/novera stats` to inspect retrieval latency, token estimates, and 7-day trends
 
 > [!NOTE]
 > Outbound disclosure to remote models is denied by default until explicitly granted via `/novera grants` or `/novera settings`. Novera stores its database separately under `$XDG_DATA_HOME/novera` (or `~/.local/share/novera`), so removing the plugin entry from `opencode.json` preserves your local data.
@@ -123,7 +147,7 @@ Measured on CachyOS x64 Linux with OpenCode 2.5.1 (`npm test` and `npm run eval`
 | **Memory & Privacy** | `memory`, `remember`, `edit`, `forget`, `grants` | Search, inspect provenance/relevance, add, edit, delete memories, or manage outbound disclosure grants |
 | **Learning** | `reflect`, `learn` | Trigger pending reflection or inspect and invalidate learned procedures |
 | **Skills** | `skills` | Inspect versions, promote drafts, rollback, disable, or revalidate manual-skill companion guidance |
-| **Continuity** | `handoff`, `resume` | Capture, resume, and complete worktree-scoped checkpoints |
+| **Continuity** | `handoff`, `resume`, `relink` | Capture, resume, and complete worktree-scoped checkpoints, or relink memories from moved/renamed folders |
 | **Settings** | `settings` | Configure inference mode (`auto`, `custom`, `local`, `offline`), learning pause, local-only remote chat, and retention cleanup |
 | **Portability** | `backup`, `backups`, `restore`, `export`, `import` | Portable ZIP backup/restore and bounded 30-day historical import |
 | **Diagnostics** | `doctor`, `report` | Lightweight health checks (`doctor`) and sanitized aggregate summary without memory text, secrets, or paths (`report`) |
@@ -143,7 +167,7 @@ Measured on CachyOS x64 Linux with OpenCode 2.5.1 (`npm test` and `npm run eval`
 | Script | Purpose |
 |---|---|
 | `npm run build` | Compile TypeScript (`src/` to `dist/`) |
-| `npm test` | Build and run all 23 Node tests, PTY/upgrade-snapshot suite (`tests/health/run.py`), and live Stages 1-5 |
+| `npm test` | Build and run all 41 Node unit/eval tests, PTY/upgrade-snapshot suite (`tests/health/run.py`), and live Stages 1-5 |
 | `npm run eval` | Build and run the multilingual retrieval vs baseline evaluation harness |
 | `npm run test:live` | Build and run `tests/integration/live-stage1.py` through `live-stage5.py` |
 
@@ -153,6 +177,7 @@ Measured on CachyOS x64 Linux with OpenCode 2.5.1 (`npm test` and `npm run eval`
 |---|---|
 | [Session Handoff & Index](docs/START-HERE.md) | Current state, verification summary, and topic index |
 | [Module Architecture](docs/ARCHITECTURE.md) | One-line responsibility index for every module under `src/` |
+| [Release Guide](docs/RELEASING.md) | Versioning policy, tarball verification, and npm publish steps |
 | [Product Decisions A-S](docs/01-decisions.md) | Core product defaults, scope, and privacy boundaries |
 | [OpenCode Contracts](docs/02-opencode.md) | OpenCode 2.5.1 API findings, lifecycle hooks, and distribution probes |
 | [Storage & Runtime](docs/03-storage.md) | SQLite schema (v1-v7), FTS5, permissions, and snapshots |

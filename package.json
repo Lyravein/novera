@@ -1,5 +1,5 @@
 {
-  "name": "novera",
+  "name": "@lyravein/novera",
   "version": "0.1.0",
   "description": "Local-first memory, continuity, adaptive learning, and skill evolution engine for AI coding agents (with OpenCode V2 adapter)",
   "keywords": [
@@ -12,8 +12,23 @@
     "opencode",
     "plugin"
   ],
+  "homepage": "https://github.com/Lyravein/novera#readme",
+  "bugs": {
+    "url": "https://github.com/Lyravein/novera/issues"
+  },
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lyravein/novera.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
+  "engines": {
+    "node": ">=22.0.0",
+    "bun": ">=1.2.0"
+  },
   "exports": {
     ".": "./dist/server.js",
     "./tui": "./dist/tui.jsx",

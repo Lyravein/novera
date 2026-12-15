@@ -192,7 +192,7 @@ def main():
         (home / 'package.json').write_text('{"private":true,"type":"module"}')
         for args in [
             ['pack', repo],
-            ['install', '--no-audit', '--no-fund', f'./novera-{version}.tgz', '@opencode/plugin@2.5.1'],
+            ['install', '--no-audit', '--no-fund', f'./lyravein-novera-{version}.tgz', '@opencode/plugin@2.5.1'],
         ]:
             subprocess.run(
                 ['npm', *args, '--ignore-scripts', '--prefer-offline', '--silent'],
@@ -205,7 +205,7 @@ def main():
         cfg = home / '.config/opencode/opencode.json'
         cfg.parent.mkdir(parents=True, exist_ok=True)
         cfg.write_text(json.dumps({
-            'plugin': [(home / 'node_modules/novera').as_uri()],
+            'plugin': [(home / 'node_modules/@lyravein/novera').as_uri()],
             'model': 'localmock/large',
             'providers': {
                 'localmock': {

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { selectReflectionModel, type CatalogModelInfo } from '../inference/selector.js'
 import { validateMemoryBody } from '../privacy/filter.js'
+import { hasUnsafeSkillDirectives } from '../skills/validator.js'
 import type { LearningStore } from '../storage/learning-store.js'
 
 const ReflectPayload = z.strictObject({
@@ -171,7 +172,12 @@ export function createReflectionWorker(deps: {
                 if (candidate.success) {
                   const tCheck = validateMemoryBody(candidate.data.title)
                   const gCheck = validateMemoryBody(candidate.data.guidance)
-                  if (tCheck.ok && gCheck.ok) {
+                  if (
+                    tCheck.ok &&
+                    gCheck.ok &&
+                    !hasUnsafeSkillDirectives(tCheck.body) &&
+                    !hasUnsafeSkillDirectives(gCheck.body)
+                  ) {
                     title = tCheck.body.slice(0, 96)
                     guidance = gCheck.body.slice(0, 280)
                     if (candidate.data.applicability) {

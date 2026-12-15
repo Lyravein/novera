@@ -1,6 +1,7 @@
 import type { Plugin } from '@opencode/plugin/tui'
 import { connectLocalControl, type LocalControlClient } from '../control/client.js'
 import { runBackupCommand } from './backup.js'
+import type { PrivateCommandName } from './commands.js'
 import { runContinuityCommand } from './continuity.js'
 import { runLearningCommand } from './learning.js'
 import { runSkillsCommand } from './skills.js'
@@ -127,25 +128,7 @@ async function previewAndCommitMemory(
   else if (outcome === 'unavailable') ctx.ui.toast.show({ message: 'Private controls unavailable' })
 }
 
-export type PrivateCommand =
-  | 'memory'
-  | 'remember'
-  | 'edit'
-  | 'forget'
-  | 'grants'
-  | 'backup'
-  | 'backups'
-  | 'export'
-  | 'restore'
-  | 'handoff'
-  | 'resume'
-  | 'import'
-  | 'reflect'
-  | 'learn'
-  | 'settings'
-  | 'skills'
-  | 'stats'
-  | 'report'
+export type PrivateCommand = PrivateCommandName
 
 export async function runPrivateCommand(
   ctx: TuiContext,
@@ -201,7 +184,7 @@ export async function runPrivateCommand(
       return
     }
 
-    if (command === 'handoff' || command === 'resume' || command === 'import') {
+    if (command === 'handoff' || command === 'resume' || command === 'import' || command === 'relink') {
       await runContinuityCommand({
         ctx,
         client,

@@ -110,7 +110,7 @@ test('NOVERA_COMMANDS catalog covers help, panel, health, and all private comman
   assert.equal(isKnownCommand('recall'), false)
   assert.equal(isPrivateCommand('help'), false)
   assert.equal(isPrivateCommand('panel'), false)
-  assert.equal(PRIVATE_COMMANDS.size, 18)
+  assert.equal(PRIVATE_COMMANDS.size, 19)
   for (const cmd of PRIVATE_COMMANDS) {
     assert.equal(isKnownCommand(cmd), true)
   }
@@ -354,6 +354,18 @@ test('GUI desktop command handlers read backups, skills, bootstrap.step, and lea
 
   const responses = {
     'read.backups': { backups: [{ name: 'novera-backup-2026.zip', size: 2048, mtimeMs: 1000 }] },
+    'read.projects': {
+      projects: [
+        {
+          id: '22222222-2222-4222-8222-222222222222',
+          directory: '/tmp/old-proj',
+          existsOnDisk: false,
+          memoryCount: 3,
+          procedureCount: 1,
+          skillCount: 0,
+        },
+      ],
+    },
     'read.skills': {
       settings: { evolutionMode: 'automatic' },
       skills: [{ skillId: 'novera-test', status: 'active', activeVersion: 2, latestVersion: { version: 3, status: 'draft' } }],
@@ -381,6 +393,7 @@ test('GUI desktop command handlers read backups, skills, bootstrap.step, and lea
       select: async (opts) => {
         selects.push(opts)
         if (opts.title === 'Local backups') return undefined
+        if (opts.title === 'Relink from previous project scope') return opts.options[0].value
         if (opts.title.startsWith('Skills')) return 'skills'
         if (opts.title === 'Learned skills') return opts.options[0].value
         if (opts.title.startsWith('Historical import')) return 'step'
@@ -416,4 +429,9 @@ test('GUI desktop command handlers read backups, skills, bootstrap.step, and lea
   await flush()
   assert.equal(toasts.at(-1).title, 'Reflected 3 job(s)')
   assert.equal(toasts.at(-1).description, 'Completed 2, deferred 1, cancelled 0')
+
+  runCmd('relink')
+  await flush()
+  assert.equal(selects.at(-1).title, 'Relink from previous project scope')
+  assert.ok(selects.at(-1).options[0].title.includes('[moved] /tmp/old-proj'))
 })

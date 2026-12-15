@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID as uuid } from 'node:crypto'
-import { openStorage } from '../node_modules/novera/dist/storage/index.js'
+import { openStorage } from '../node_modules/@lyravein/novera/dist/storage/index.js'
 
 export async function exercise() {
   const one = await openStorage(), two = await openStorage()

@@ -2,17 +2,22 @@ import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
 
 export type VerifiedProjectFacts = {
-  runner?: 'vitest' | 'jest' | 'pytest'
-  manager?: 'npm' | 'pnpm' | 'yarn'
+  runner?: 'vitest' | 'jest' | 'pytest' | 'bun-test' | 'node-test' | 'cargo-test' | 'go-test'
+  manager?: 'npm' | 'pnpm' | 'yarn' | 'bun' | 'cargo' | 'go' | 'uv' | 'poetry'
 }
 
 const NPM_SUBCOMMANDS = new Set(['install', 'ci', 'test', 'run', 'exec', 'build', 'pack'])
 const PNPM_SUBCOMMANDS = new Set(['install', 'add', 'test', 'run', 'exec', 'dlx', 'build', 'vitest', 'jest'])
 const YARN_SUBCOMMANDS = new Set(['install', 'add', 'test', 'run', 'dlx', 'build', 'vitest', 'jest'])
+const BUN_SUBCOMMANDS = new Set(['install', 'add', 'remove', 'run', 'x', 'build', 'test'])
+const CARGO_SUBCOMMANDS = new Set(['build', 'check', 'test', 'clippy', 'fmt', 'run', 'add', 'update'])
+const GO_SUBCOMMANDS = new Set(['build', 'test', 'vet', 'mod', 'run', 'generate'])
+const UV_SUBCOMMANDS = new Set(['sync', 'add', 'remove', 'run', 'pip', 'lock'])
+const POETRY_SUBCOMMANDS = new Set(['install', 'add', 'remove', 'run', 'lock', 'update'])
 const SHELL_TOOLS = new Set(['bash', 'shell', 'run_shell', 'terminal'])
 const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/
 
-function stripBareQuotes(token: string): string {
+export function stripBareQuotes(token: string): string {
   if (token.length >= 2) {
     const first = token[0]
     const last = token[token.length - 1]
@@ -23,9 +28,35 @@ function stripBareQuotes(token: string): string {
   return token
 }
 
-function exeName(token: string): string {
+export function exeName(token: string): string {
   const clean = stripBareQuotes(token)
   return clean.includes('/') ? basename(clean) : clean
+}
+
+export function tokenizeCommandSegments(command: string): string[][] {
+  if (typeof command !== 'string' || !command.trim() || command.length > 4096) {
+    return []
+  }
+  const out: string[][] = []
+  const segments = command.split(/&&|\|\||[;|\n]/)
+  for (const rawSegment of segments) {
+    const trimmed = rawSegment.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const tokens = trimmed.split(/\s+/).filter(Boolean)
+    let idx = 0
+    while (idx < tokens.length) {
+      const tok = stripBareQuotes(tokens[idx])
+      if (ENV_ASSIGN_RE.test(tok) || tok === 'env' || tok === 'command') {
+        idx++
+        continue
+      }
+      break
+    }
+    if (idx < tokens.length) {
+      out.push(tokens.slice(idx))
+    }
+  }
+  return out
 }
 
 export function deterministicUuid(namespace: string, key: string): string {
@@ -38,33 +69,16 @@ export function deterministicUuid(namespace: string, key: string): string {
 }
 
 export function extractVerifiedProjectFacts(command: string): VerifiedProjectFacts {
-  if (typeof command !== 'string' || !command.trim() || command.length > 4096) {
-    return {}
-  }
+  const segments = tokenizeCommandSegments(command)
+  if (segments.length === 0) return {}
 
   const facts: VerifiedProjectFacts = {}
-  const segments = command.split(/&&|\|\||[;|\n]/)
 
-  for (const rawSegment of segments) {
-    const trimmed = rawSegment.trim()
-    if (!trimmed || trimmed.startsWith('#')) continue
-
-    const tokens = trimmed.split(/\s+/).filter(Boolean)
-    let idx = 0
-    while (idx < tokens.length) {
-      const tok = stripBareQuotes(tokens[idx])
-      if (ENV_ASSIGN_RE.test(tok) || tok === 'env' || tok === 'command') {
-        idx++
-        continue
-      }
-      break
-    }
-    if (idx >= tokens.length) continue
-
-    const cmd = exeName(tokens[idx])
-    const next = idx + 1 < tokens.length ? exeName(tokens[idx + 1]) : undefined
-    const third = idx + 2 < tokens.length ? exeName(tokens[idx + 2]) : undefined
-    const fourth = idx + 3 < tokens.length ? exeName(tokens[idx + 3]) : undefined
+  for (const tokens of segments) {
+    const cmd = exeName(tokens[0])
+    const next = tokens.length > 1 ? exeName(tokens[1]) : undefined
+    const third = tokens.length > 2 ? exeName(tokens[2]) : undefined
+    const fourth = tokens.length > 3 ? exeName(tokens[3]) : undefined
 
     if (cmd === 'npm' && next && NPM_SUBCOMMANDS.has(next)) {
       facts.manager = 'npm'
@@ -72,16 +86,34 @@ export function extractVerifiedProjectFacts(command: string): VerifiedProjectFac
       facts.manager = 'pnpm'
     } else if (cmd === 'yarn' && next && YARN_SUBCOMMANDS.has(next)) {
       facts.manager = 'yarn'
+    } else if (cmd === 'bun' && next && BUN_SUBCOMMANDS.has(next)) {
+      facts.manager = 'bun'
+    } else if (cmd === 'cargo' && next && CARGO_SUBCOMMANDS.has(next)) {
+      facts.manager = 'cargo'
+    } else if (cmd === 'go' && next && GO_SUBCOMMANDS.has(next)) {
+      facts.manager = 'go'
+    } else if (cmd === 'uv' && next && UV_SUBCOMMANDS.has(next)) {
+      facts.manager = 'uv'
+    } else if (cmd === 'poetry' && next && POETRY_SUBCOMMANDS.has(next)) {
+      facts.manager = 'poetry'
     }
 
-    if (cmd === 'vitest') {
-      facts.runner = 'vitest'
-    } else if (cmd === 'jest') {
-      facts.runner = 'jest'
-    } else if (cmd === 'pytest') {
-      facts.runner = 'pytest'
+    if (cmd === 'vitest' || cmd === 'jest' || cmd === 'pytest') {
+      facts.runner = cmd
     } else if ((cmd === 'npx' || cmd === 'pnpx' || cmd === 'bunx') && (next === 'vitest' || next === 'jest')) {
       facts.runner = next
+    } else if (cmd === 'bun') {
+      if (next === 'test') {
+        facts.runner = 'bun-test'
+      } else if (next === 'x' && (third === 'vitest' || third === 'jest')) {
+        facts.runner = third
+      }
+    } else if (cmd === 'node' && next === '--test') {
+      facts.runner = 'node-test'
+    } else if (cmd === 'cargo' && next === 'test') {
+      facts.runner = 'cargo-test'
+    } else if (cmd === 'go' && next === 'test') {
+      facts.runner = 'go-test'
     } else if (cmd === 'pnpm' || cmd === 'yarn' || cmd === 'npm') {
       if (next === 'vitest' || next === 'jest') {
         facts.runner = next

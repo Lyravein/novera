@@ -10,7 +10,8 @@ export const health = z.strictObject({
 
 export const doctor = health.extend({
   finding: z.enum(['ok', 'driver unavailable', 'path unavailable', 'database unavailable',
-    'newer schema', 'invalid schema', 'FTS5 unavailable', 'WAL unavailable']),
+    'newer schema', 'invalid schema', 'FTS5 unavailable', 'WAL unavailable',
+    'lifecycle unavailable', 'skills unavailable']),
   controls: z.enum(['locked', 'local-only']),
 })
 

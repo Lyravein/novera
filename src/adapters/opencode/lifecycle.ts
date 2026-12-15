@@ -43,8 +43,9 @@ export async function attachLifecycleHooks(deps: {
   skills?: SkillStore
   metrics?: MetricsStore
   refreshManualSkills?: () => Promise<unknown>
+  onIdle?: (reason: 'execution-idle' | 'recovery') => void
 }): Promise<{ dispose(): Promise<void>; activeExecutionCount(): number }> {
-  const { ctx, scope, memory, privateStore, grants, continuity, learning, skills, metrics, refreshManualSkills } = deps
+  const { ctx, scope, memory, privateStore, grants, continuity, learning, skills, metrics, refreshManualSkills, onIdle } = deps
   if (!ctx.session?.hook || !ctx.session?.get || !ctx.tool?.hook || !ctx.provider?.get) {
     return { async dispose() {}, activeExecutionCount: () => 0 }
   }
@@ -233,7 +234,7 @@ export async function attachLifecycleHooks(deps: {
         )
       }
       if (learning && (await ownsSession(event.sessionID))) {
-        privateStore.runImmediate(() =>
+        const res = privateStore.runImmediate(() =>
           observeCommandOutcome({
             learning,
             scope: scope.id,
@@ -244,6 +245,7 @@ export async function attachLifecycleHooks(deps: {
             succeeded,
           }),
         )
+        if (res.enqueuedReflection) onIdle?.('recovery')
       }
     } catch {
       // Never fail tool execution on observation errors.
@@ -284,7 +286,7 @@ export async function attachLifecycleHooks(deps: {
                 )
               }
               if (learning && (await ownsSession(ev.data.sessionID))) {
-                privateStore.runImmediate(() =>
+                const res = privateStore.runImmediate(() =>
                   observeCommandOutcome({
                     learning,
                     scope: scope.id,
@@ -295,12 +297,14 @@ export async function attachLifecycleHooks(deps: {
                     succeeded,
                   }),
                 )
+                if (res.enqueuedReflection) onIdle?.('recovery')
               }
             }
           } else if (ev.type === 'session.execution.started') {
             activeExecutions.add(ev.data.sessionID)
           } else if (ev.type === 'session.execution.succeeded' || ev.type === 'session.execution.failed') {
             activeExecutions.delete(ev.data.sessionID)
+            if (activeExecutions.size === 0) onIdle?.('execution-idle')
           } else if (ev.type === 'session.execution.interrupted') {
             activeExecutions.delete(ev.data.sessionID)
             if (continuity && (await ownsSession(ev.data.sessionID))) {

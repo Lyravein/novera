@@ -1,8 +1,16 @@
-import { basename } from 'node:path'
 import type { LearningStore } from '../storage/learning-store.js'
-import { extractVerifiedProjectFacts } from './capture.js'
+import { exeName, extractVerifiedProjectFacts, tokenizeCommandSegments } from './capture.js'
 
-export type SignalCategory = 'test-run' | 'pkg-install' | 'build' | 'lint' | 'typecheck'
+export type SignalCategory =
+  | 'test-run'
+  | 'pkg-install'
+  | 'build'
+  | 'lint'
+  | 'typecheck'
+  | 'format'
+  | 'migrate'
+  | 'git'
+  | 'container'
 
 export type NormalizedSignal = {
   category: SignalCategory
@@ -10,20 +18,122 @@ export type NormalizedSignal = {
   triggerTerms: string[]
 }
 
-const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/
+const JS_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun'])
+const EXEC_WRAPPERS = new Set(['npx', 'pnpx', 'bunx'])
+const GIT_SUBCOMMANDS = new Set(['rebase', 'merge', 'cherry-pick', 'bisect', 'submodule', 'worktree', 'push', 'pull', 'fetch'])
 
-function stripBareQuotes(token: string): string {
-  if (token.length >= 2) {
-    const a = token[0]
-    const b = token[token.length - 1]
-    if ((a === '"' && b === '"') || (a === "'" && b === "'")) return token.slice(1, -1)
+function classifySegment(cmd: string, next?: string, third?: string): NormalizedSignal | undefined {
+  const effective = EXEC_WRAPPERS.has(cmd) && next ? next : cmd
+  const arg = EXEC_WRAPPERS.has(cmd) ? third : next
+
+  if (
+    (JS_MANAGERS.has(cmd) && (next === 'install' || next === 'ci' || next === 'add' || next === 'remove')) ||
+    (cmd === 'uv' && (next === 'sync' || next === 'add' || next === 'pip')) ||
+    (cmd === 'poetry' && (next === 'install' || next === 'add')) ||
+    (cmd === 'cargo' && (next === 'add' || next === 'update')) ||
+    (cmd === 'go' && next === 'mod')
+  ) {
+    return {
+      category: 'pkg-install',
+      toolTag: `manager:${cmd}`,
+      triggerTerms: ['install', 'package', 'dependency', cmd],
+    }
   }
-  return token
-}
 
-function exeName(token: string): string {
-  const clean = stripBareQuotes(token)
-  return clean.includes('/') ? basename(clean) : clean
+  if (
+    (JS_MANAGERS.has(cmd) && (next === 'build' || (next === 'run' && third === 'build'))) ||
+    ((cmd === 'cargo' || cmd === 'go') && next === 'build') ||
+    effective === 'vite' ||
+    effective === 'esbuild' ||
+    effective === 'webpack' ||
+    cmd === 'make' ||
+    cmd === 'cmake'
+  ) {
+    return {
+      category: 'build',
+      toolTag: `builder:${effective}`,
+      triggerTerms: ['build', 'compile', effective],
+    }
+  }
+
+  if (effective === 'tsc' || cmd === 'mypy' || cmd === 'pyright' || (cmd === 'cargo' && next === 'check')) {
+    const tag = cmd === 'cargo' ? 'cargo-check' : effective
+    return {
+      category: 'typecheck',
+      toolTag: `tool:${tag}`,
+      triggerTerms: ['typecheck', tag],
+    }
+  }
+
+  if (
+    effective === 'eslint' ||
+    (effective === 'biome' && (arg === 'lint' || arg === 'check')) ||
+    (cmd === 'ruff' && next === 'check') ||
+    effective === 'oxlint' ||
+    cmd === 'flake8' ||
+    cmd === 'pylint' ||
+    (cmd === 'cargo' && next === 'clippy') ||
+    (cmd === 'go' && next === 'vet') ||
+    cmd === 'golangci-lint'
+  ) {
+    const tag = cmd === 'cargo' ? 'clippy' : cmd === 'go' ? 'go-vet' : effective
+    return {
+      category: 'lint',
+      toolTag: `tool:${tag}`,
+      triggerTerms: ['lint', tag],
+    }
+  }
+
+  if (
+    effective === 'prettier' ||
+    (effective === 'biome' && arg === 'format') ||
+    (cmd === 'ruff' && next === 'format') ||
+    cmd === 'black' ||
+    (cmd === 'cargo' && next === 'fmt') ||
+    cmd === 'gofmt'
+  ) {
+    const tag = cmd === 'cargo' ? 'rustfmt' : effective
+    return {
+      category: 'format',
+      toolTag: `tool:${tag}`,
+      triggerTerms: ['format', tag],
+    }
+  }
+
+  if (
+    (effective === 'prisma' && (arg === 'migrate' || arg === 'db')) ||
+    effective === 'drizzle-kit' ||
+    cmd === 'alembic' ||
+    cmd === 'goose' ||
+    (cmd === 'sqlx' && next === 'migrate')
+  ) {
+    return {
+      category: 'migrate',
+      toolTag: `tool:${effective}`,
+      triggerTerms: ['migrate', 'schema', effective],
+    }
+  }
+
+  if (cmd === 'git' && next && GIT_SUBCOMMANDS.has(next)) {
+    return {
+      category: 'git',
+      toolTag: `git:${next}`,
+      triggerTerms: ['git', next],
+    }
+  }
+
+  if (
+    ((cmd === 'docker' || cmd === 'podman') && (next === 'build' || next === 'compose' || next === 'run' || next === 'up')) ||
+    cmd === 'docker-compose'
+  ) {
+    return {
+      category: 'container',
+      toolTag: `tool:${cmd}`,
+      triggerTerms: ['container', cmd],
+    }
+  }
+
+  return undefined
 }
 
 /**
@@ -31,7 +141,8 @@ function exeName(token: string): string {
  * discarding raw arguments, file paths, outputs, and env assignments.
  */
 export function classifyCommandSignal(command: string): NormalizedSignal | undefined {
-  if (typeof command !== 'string' || !command.trim() || command.length > 4096) return undefined
+  const segments = tokenizeCommandSegments(command)
+  if (segments.length === 0) return undefined
 
   const facts = extractVerifiedProjectFacts(command)
   if (facts.runner) {
@@ -42,52 +153,12 @@ export function classifyCommandSignal(command: string): NormalizedSignal | undef
     }
   }
 
-  const segments = command.split(/&&|\|\||[;|\n]/)
-  for (const rawSeg of segments) {
-    const trimmed = rawSeg.trim()
-    if (!trimmed || trimmed.startsWith('#')) continue
-    const tokens = trimmed.split(/\s+/).filter(Boolean)
-    let idx = 0
-    while (idx < tokens.length) {
-      const tok = stripBareQuotes(tokens[idx])
-      if (ENV_ASSIGN_RE.test(tok) || tok === 'env' || tok === 'command') {
-        idx++
-        continue
-      }
-      break
-    }
-    if (idx >= tokens.length) continue
-    const cmd = exeName(tokens[idx])
-    const next = idx + 1 < tokens.length ? exeName(tokens[idx + 1]) : undefined
-
-    if ((cmd === 'npm' || cmd === 'pnpm' || cmd === 'yarn') && (next === 'install' || next === 'ci' || next === 'add')) {
-      return {
-        category: 'pkg-install',
-        toolTag: `manager:${cmd}`,
-        triggerTerms: ['install', 'package', 'dependency', cmd],
-      }
-    }
-    if ((cmd === 'npm' || cmd === 'pnpm' || cmd === 'yarn') && next === 'build') {
-      return {
-        category: 'build',
-        toolTag: `builder:${cmd}`,
-        triggerTerms: ['build', 'compile', cmd],
-      }
-    }
-    if (cmd === 'tsc' || (cmd === 'npx' && next === 'tsc')) {
-      return {
-        category: 'typecheck',
-        toolTag: 'tool:tsc',
-        triggerTerms: ['typecheck', 'typescript', 'tsc'],
-      }
-    }
-    if (cmd === 'eslint' || (cmd === 'npx' && next === 'eslint')) {
-      return {
-        category: 'lint',
-        toolTag: 'tool:eslint',
-        triggerTerms: ['lint', 'eslint'],
-      }
-    }
+  for (const tokens of segments) {
+    const cmd = exeName(tokens[0])
+    const next = tokens.length > 1 ? exeName(tokens[1]) : undefined
+    const third = tokens.length > 2 ? exeName(tokens[2]) : undefined
+    const sig = classifySegment(cmd, next, third)
+    if (sig) return sig
   }
 
   if (facts.manager) {
@@ -113,14 +184,14 @@ export function observeCommandOutcome(deps: {
   command: string
   succeeded: boolean
   nowMs?: number
-}): void {
+}): { enqueuedReflection: boolean } {
   const { learning, scope, worktree, taskKey, source, command, succeeded } = deps
   const nowMs = deps.nowMs ?? Date.now()
-  if (learning.getSettings(scope).paused) return
-  if (learning.isSourceExcluded(scope, source)) return
+  if (learning.getSettings(scope).paused) return { enqueuedReflection: false }
+  if (learning.isSourceExcluded(scope, source)) return { enqueuedReflection: false }
 
   const signal = classifyCommandSignal(command)
-  if (!signal) return
+  if (!signal) return { enqueuedReflection: false }
 
   if (!succeeded) {
     learning.recordEpisode(
@@ -161,7 +232,7 @@ export function observeCommandOutcome(deps: {
         })
       }
     }
-    return
+    return { enqueuedReflection: false }
   }
 
   const failed = learning.findLatestFailedEpisode(scope, worktree, taskKey, signal.category)
@@ -176,7 +247,7 @@ export function observeCommandOutcome(deps: {
       taskKey,
       triggerTerms: signal.triggerTerms,
     })
-    learning.enqueueJob({
+    const res = learning.enqueueJob({
       scope,
       workKey,
       kind: 'reflect',
@@ -184,7 +255,7 @@ export function observeCommandOutcome(deps: {
       scopeGeneration: learning.scopeGeneration(scope),
       nowMs,
     })
-    return
+    return { enqueuedReflection: res.enqueued }
   }
 
   const procKey = `recovery:${signal.category}:${signal.toolTag}`
@@ -204,4 +275,5 @@ export function observeCommandOutcome(deps: {
       nowMs,
     })
   }
+  return { enqueuedReflection: false }
 }

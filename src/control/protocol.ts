@@ -70,6 +70,11 @@ const PreviewAction = z.discriminatedUnion('type', [
     kinds: z.array(z.enum(MEMORY_KINDS)).min(1).max(5).optional(),
   }),
   z.strictObject({
+    type: z.literal('project.relink'),
+    scopeKind: z.literal('project'),
+    sourceScopeId: z.uuidv4(),
+  }),
+  z.strictObject({
     type: z.literal('checkpoint.save'),
     scopeKind: z.literal('project'),
     sessionId: z.string().min(1).max(128).optional(),
@@ -273,6 +278,13 @@ export const ControlRequest = z.discriminatedUnion('op', [
   z.strictObject({
     ...baseEnvelope,
     op: z.literal('read.stats'),
+    payload: z.strictObject({
+      scopeKind: z.literal('project'),
+    }),
+  }),
+  z.strictObject({
+    ...baseEnvelope,
+    op: z.literal('read.projects'),
     payload: z.strictObject({
       scopeKind: z.literal('project'),
     }),

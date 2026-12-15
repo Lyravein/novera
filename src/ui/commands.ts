@@ -23,6 +23,7 @@ export type PrivateCommandName =
   | 'handoff'
   | 'resume'
   | 'import'
+  | 'relink'
   | 'reflect'
   | 'learn'
   | 'settings'
@@ -55,6 +56,7 @@ const COMMAND_ROWS: ReadonlyArray<readonly [NoveraCommandName, NoveraCommandCate
   ['handoff', 'Continuity', 'private', 'Save a worktree-scoped session handoff checkpoint'],
   ['resume', 'Continuity', 'private', 'Resume or complete an open handoff checkpoint'],
   ['import', 'Continuity', 'private', 'Manage bounded 30-day historical session import'],
+  ['relink', 'Continuity', 'private', 'Relink memories from a moved or renamed project folder'],
   ['settings', 'Settings', 'private', 'Configure inference mode, learning pause, and retention'],
   ['backup', 'Portability', 'private', 'Export a portable ZIP backup of scoped memories and evidence'],
   ['backups', 'Portability', 'private', 'List saved local ZIP backup archives'],

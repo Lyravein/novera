@@ -1,6 +1,6 @@
 # Novera — Remember. Learn. Evolve.
 
-**Session handoff · design v0.4 · 2026-12-15** · Repository: `novera` · Plugin ID: `novera` · Apache-2.0
+**Session handoff · design v0.4 · 2026-12-15** · Package: `@lyravein/novera` · Plugin ID: `novera` · Apache-2.0
 
 Novera is a local-first memory, continuity, learning, and skill-evolution engine whose host-independent core is separated from `src/adapters/opencode/` so future host adapters can reuse the core engine, starting as an OpenCode V2 plugin intended to learn from experience across sessions, agents and models without training model weights. Product decisions A–S are agreed. Stages 1 through 5 ([0A](02-opencode.md#slice-0a--package-and-health), [0B](03-storage.md#slice-0b--storage-and-doctor), [1A](03-storage.md#slice-1a--synthetic-scoped-memory), [1B-1](08-doctor.md#local-owner-only-ipc-adapter-slice-1b-1-2026-12-15), [1B-2](09-backup.md#slice-1b-2---portable-zip-export-and-restore-2026-12-15), [Stage 1-2 & 5 retrieval](06-context.md#stage-1-live-retrieval-and-capture-2026-12-15), [Stage 3-4 learning & skills](05-learning.md#stage-3-adaptive-learning-2026-12-15)) passed on CachyOS x64.
 
@@ -24,5 +24,6 @@ Read [decisions](01-decisions.md) and just the relevant file below. Discuss in I
 | Milestones, acceptance criteria, research | [10 Roadmap](10-roadmap.md) |
 | Production boundaries, data flows and build order | [11 Architecture](11-architecture.md) |
 | Implemented module index | [Module architecture](ARCHITECTURE.md) |
+| Versioning and npm publish runbook | [Release guide](RELEASING.md) |
 
 At the end of each session update the relevant document with findings, evidence and unresolved trade-offs. Replace **Next task** here with one concrete handoff. Distinguish decisions from suggestions and measurements from targets.

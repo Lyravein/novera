@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory(dir='/tmp/opencode') as tmp:
     subprocess.run(['git', 'init', '-q', project], env=env, check=True)
     (home / 'package.json').write_text('{"private":true,"type":"module"}')
     for args in [['pack', repo], ['install', '--no-audit', '--no-fund',
-                                  f'./novera-{version}.tgz', '@opencode/plugin@2.5.1']]:
+                                  f'./lyravein-novera-{version}.tgz', '@opencode/plugin@2.5.1']]:
         subprocess.run(['npm', *args, '--ignore-scripts', '--prefer-offline', '--silent'], cwd=home,
                        env={**env, 'npm_config_cache': str(repo / 'node_modules/.cache/npm')}, check=True, timeout=120)
     observer = home / 'observer'
@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(dir='/tmp/opencode') as tmp:
     (observer / 'backup.js').write_bytes(Path(__file__).with_name('backup.js').read_bytes())
     config = home / '.config/opencode/opencode.json'
     config.parent.mkdir(parents=True, exist_ok=True)
-    plugin = home / 'node_modules/novera'
+    plugin = home / 'node_modules/@lyravein/novera'
     config.write_text(json.dumps({'plugin': [observer.as_uri(), plugin.as_uri()]}))
 
     with socket.socket() as sock:

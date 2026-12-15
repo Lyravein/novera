@@ -6,8 +6,8 @@ export const memorySchema = MEMORY_SCHEMA_V2
 
 // Closed vocabulary for independently verified project facts. No free-form text or user intent.
 const facts = z.strictObject({
-  runner: z.enum(['vitest', 'jest', 'pytest']).optional(),
-  manager: z.enum(['npm', 'pnpm', 'yarn']).optional(),
+  runner: z.enum(['vitest', 'jest', 'pytest', 'bun-test', 'node-test', 'cargo-test', 'go-test']).optional(),
+  manager: z.enum(['npm', 'pnpm', 'yarn', 'bun', 'cargo', 'go', 'uv', 'poetry']).optional(),
 })
 const observation = z.strictObject({
   origin: z.literal('verified-project'), owner: z.uuidv4(), source: z.uuidv4(), task: z.uuidv4(),

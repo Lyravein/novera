@@ -1,210 +1,39 @@
 import { randomUUID } from 'node:crypto'
 import type { Database } from 'bun:sqlite'
+import { createProcedureOps } from './learning-procedures.js'
+import {
+  INFERENCE_MODES,
+  JOB_STATUSES,
+  PROCEDURE_STATUSES,
+  toEpisode,
+  toJob,
+  type EpisodeRecord,
+  type EpisodeRow,
+  type InferenceMode,
+  type JobRow,
+  type LearningJobRecord,
+  type LearningJobStatus,
+  type LearningSettings,
+  type ProcedureRecord,
+  type ProcedureStatus,
+  type SettingsRow,
+} from './learning-types.js'
 import { isValidScope } from './scope.js'
 
-export const INFERENCE_MODES = ['auto', 'custom', 'local', 'offline'] as const
-export type InferenceMode = (typeof INFERENCE_MODES)[number]
-
-export const PROCEDURE_STATUSES = ['candidate', 'active', 'quarantined', 'invalidated', 'archived'] as const
-export type ProcedureStatus = (typeof PROCEDURE_STATUSES)[number]
-
-export const JOB_STATUSES = ['queued', 'leased', 'deferred', 'completed', 'failed', 'cancelled'] as const
-export type LearningJobStatus = (typeof JOB_STATUSES)[number]
-
-export type LearningSettings = {
-  scope: string
-  inferenceMode: InferenceMode
-  customModel: string | null
-  paused: boolean
-  localOnlyDisclosure: boolean
-  updatedAt: number
-}
-
-export type EpisodeRecord = {
-  id: string
-  scope: string
-  worktree: string
-  taskKey: string
-  source: string
-  category: string
-  situation: string
-  attempted: string
-  failureKind: string | null
-  recovery: string | null
-  outcome: 'failed' | 'recovered' | 'succeeded'
-  verified: boolean
-  createdAt: number
-  updatedAt: number
-}
-
-export type ProcedureRecord = {
-  id: string
-  scope: string
-  key: string
-  category: string
-  title: string
-  guidance: string
-  triggerTerms: string[]
-  applicability: string
-  status: ProcedureStatus
-  confidence: number
-  verifiedTasks: number
-  reuseSuccesses: number
-  reuseFailures: number
-  lastVerifiedAt: number
-  createdAt: number
-  updatedAt: number
-}
-
-export type LearningJobRecord = {
-  id: string
-  scope: string
-  workKey: string
-  kind: 'reflect' | 'retention'
-  payload: string
-  status: LearningJobStatus
-  attempts: number
-  maxAttempts: number
-  leaseOwner: string | null
-  leaseExpiresAt: number | null
-  scopeGeneration: number
-  lastErrorCode: string | null
-  createdAt: number
-  updatedAt: number
-}
-
-type SettingsRow = {
-  scope: string
-  inference_mode: InferenceMode
-  custom_model: string | null
-  paused: number
-  local_only_disclosure: number
-  updated_at: number
-}
-
-type EpisodeRow = {
-  id: string
-  scope: string
-  worktree: string
-  task_key: string
-  source: string
-  category: string
-  situation: string
-  attempted: string
-  failure_kind: string | null
-  recovery: string | null
-  outcome: 'failed' | 'recovered' | 'succeeded'
-  verified: number
-  created_at: number
-  updated_at: number
-}
-
-type ProcedureRow = {
-  id: string
-  scope: string
-  key: string
-  category: string
-  title: string
-  guidance: string
-  trigger_terms: string
-  applicability: string
-  status: ProcedureStatus
-  confidence: number
-  verified_tasks: number
-  reuse_successes: number
-  reuse_failures: number
-  last_verified_at: number
-  created_at: number
-  updated_at: number
-}
-
-type JobRow = {
-  id: string
-  scope: string
-  work_key: string
-  kind: 'reflect' | 'retention'
-  payload: string
-  status: LearningJobStatus
-  attempts: number
-  max_attempts: number
-  lease_owner: string | null
-  lease_expires_at: number | null
-  scope_generation: number
-  last_error_code: string | null
-  created_at: number
-  updated_at: number
+export {
+  INFERENCE_MODES,
+  JOB_STATUSES,
+  PROCEDURE_STATUSES,
+  type EpisodeRecord,
+  type InferenceMode,
+  type LearningJobRecord,
+  type LearningJobStatus,
+  type LearningSettings,
+  type ProcedureRecord,
+  type ProcedureStatus,
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
-
-function parseTerms(raw: string): string[] {
-  try {
-    const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter((t): t is string => typeof t === 'string')
-  } catch {
-    return []
-  }
-}
-
-function toEpisode(row: EpisodeRow): EpisodeRecord {
-  return {
-    id: row.id,
-    scope: row.scope,
-    worktree: row.worktree,
-    taskKey: row.task_key,
-    source: row.source,
-    category: row.category,
-    situation: row.situation,
-    attempted: row.attempted,
-    failureKind: row.failure_kind,
-    recovery: row.recovery,
-    outcome: row.outcome,
-    verified: row.verified === 1,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  }
-}
-
-function toProcedure(row: ProcedureRow): ProcedureRecord {
-  return {
-    id: row.id,
-    scope: row.scope,
-    key: row.key,
-    category: row.category,
-    title: row.title,
-    guidance: row.guidance,
-    triggerTerms: parseTerms(row.trigger_terms),
-    applicability: row.applicability,
-    status: row.status,
-    confidence: row.confidence,
-    verifiedTasks: row.verified_tasks,
-    reuseSuccesses: row.reuse_successes,
-    reuseFailures: row.reuse_failures,
-    lastVerifiedAt: row.last_verified_at,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  }
-}
-
-function toJob(row: JobRow): LearningJobRecord {
-  return {
-    id: row.id,
-    scope: row.scope,
-    workKey: row.work_key,
-    kind: row.kind,
-    payload: row.payload,
-    status: row.status,
-    attempts: row.attempts,
-    maxAttempts: row.max_attempts,
-    leaseOwner: row.lease_owner,
-    leaseExpiresAt: row.lease_expires_at,
-    scopeGeneration: row.scope_generation,
-    lastErrorCode: row.last_error_code,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  }
-}
 
 export type LearningStore = ReturnType<typeof createLearningStore>
 
@@ -212,6 +41,8 @@ export function createLearningStore(db: Database) {
   function assertScope(scope: string): void {
     if (!isValidScope(scope)) throw new Error('Invalid scope')
   }
+
+  const procOps = createProcedureOps(db, assertScope)
 
   function learningRevision(scope: string): string {
     assertScope(scope)
@@ -389,181 +220,6 @@ export function createLearningStore(db: Database) {
     ).get(scope)?.cnt ?? 0
   }
 
-  function listProcedures(
-    scope: string,
-    opts?: { statuses?: readonly ProcedureStatus[]; limit?: number },
-  ): ProcedureRecord[] {
-    assertScope(scope)
-    const limit = Math.min(Math.max(opts?.limit ?? 30, 1), 50)
-    if (opts?.statuses && opts.statuses.length > 0) {
-      const placeholders = opts.statuses.map(() => '?').join(',')
-      const rows = db.prepare<ProcedureRow, Array<string | number>>(
-        `SELECT * FROM procedures WHERE scope=? AND status IN (${placeholders})
-         ORDER BY confidence DESC, verified_tasks DESC, updated_at DESC LIMIT ?`,
-      ).all(scope, ...opts.statuses, limit)
-      return rows.map(toProcedure)
-    }
-    return db.query<ProcedureRow, [string, number]>(
-      `SELECT * FROM procedures WHERE scope=?
-       ORDER BY confidence DESC, verified_tasks DESC, updated_at DESC LIMIT ?`,
-    ).all(scope, limit).map(toProcedure)
-  }
-
-  function getProcedure(scope: string, id: string): ProcedureRecord | undefined {
-    assertScope(scope)
-    const row = db.query<ProcedureRow, [string, string]>(
-      'SELECT * FROM procedures WHERE scope=? AND id=?',
-    ).get(scope, id)
-    return row ? toProcedure(row) : undefined
-  }
-
-  function getProcedureByKey(scope: string, key: string): ProcedureRecord | undefined {
-    assertScope(scope)
-    const row = db.query<ProcedureRow, [string, string]>(
-      'SELECT * FROM procedures WHERE scope=? AND key=?',
-    ).get(scope, key)
-    return row ? toProcedure(row) : undefined
-  }
-
-  function recomputeProcedureStats(scope: string, procId: string, lastOutcome: 'verified' | 'failed', nowMs: number): ProcedureRecord {
-    const counts = db.query<{ vt: number; rs: number; rf: number }, [string, string]>(
-      `SELECT
-        count(DISTINCT CASE WHEN outcome='verified' THEN task_key END) AS vt,
-        sum(CASE WHEN outcome='verified' THEN 1 ELSE 0 END) AS rs,
-        sum(CASE WHEN outcome='failed' THEN 1 ELSE 0 END) AS rf
-       FROM procedure_evidence WHERE scope=? AND procedure_id=?`,
-    ).get(scope, procId)
-    const vt = counts?.vt ?? 0
-    const rs = counts?.rs ?? 0
-    const rf = counts?.rf ?? 0
-
-    const current = getProcedure(scope, procId)!
-    let status = current.status
-    let confidence = current.confidence
-
-    if (lastOutcome === 'failed') {
-      if ((status === 'candidate' && rf >= 1) || rf >= 2 || rf >= vt) {
-        status = 'invalidated'
-        confidence = Math.max(0.1, Number((confidence - 0.35).toFixed(2)))
-      }
-    } else if (status !== 'invalidated' && status !== 'archived') {
-      if (vt >= 2) {
-        status = 'active'
-        confidence = Math.min(0.95, Number((0.55 + 0.15 * vt).toFixed(2)))
-      } else {
-        status = 'candidate'
-        confidence = 0.55
-      }
-    }
-
-    db.run(
-      `UPDATE procedures
-       SET status=?, confidence=?, verified_tasks=?, reuse_successes=?, reuse_failures=?,
-           last_verified_at=?, updated_at=?
-       WHERE scope=? AND id=?`,
-      [
-        status,
-        confidence,
-        vt,
-        rs,
-        rf,
-        lastOutcome === 'verified' ? nowMs : current.lastVerifiedAt,
-        nowMs,
-        scope,
-        procId,
-      ],
-    )
-
-    if (lastOutcome === 'verified' && (status === 'candidate' || status === 'active')) {
-      const peers = db.query<ProcedureRow, [string, string, string, string]>(
-        `SELECT * FROM procedures
-         WHERE scope=? AND category=? AND applicability=? AND id != ?
-           AND status IN ('candidate','active','quarantined')`,
-      ).all(scope, current.category, current.applicability, procId)
-      for (const peer of peers) {
-        if (peer.verified_tasks === vt && vt > 0 && rf === 0 && peer.reuse_failures === 0) {
-          db.run("UPDATE procedures SET status='quarantined', updated_at=? WHERE scope=? AND id IN (?,?)", [
-            nowMs,
-            scope,
-            procId,
-            peer.id,
-          ])
-        } else if (vt > peer.verified_tasks && peer.status === 'quarantined') {
-          db.run("UPDATE procedures SET status='archived', updated_at=? WHERE scope=? AND id=?", [
-            nowMs,
-            scope,
-            peer.id,
-          ])
-        }
-      }
-    }
-
-    return getProcedure(scope, procId)!
-  }
-
-  function upsertProcedureWithEvidence(input: {
-    scope: string
-    key: string
-    category: string
-    title: string
-    guidance: string
-    triggerTerms: readonly string[]
-    applicability: string
-    source: string
-    taskKey: string
-    outcome: 'verified' | 'failed'
-    nowMs?: number
-  }): ProcedureRecord | undefined {
-    assertScope(input.scope)
-    const nowMs = input.nowMs ?? Date.now()
-    let proc = getProcedureByKey(input.scope, input.key)
-    if (!proc) {
-      if (input.outcome === 'failed') return undefined
-      const id = randomUUID()
-      db.run(
-        `INSERT INTO procedures(
-          id, scope, key, category, title, guidance, trigger_terms, applicability,
-          status, confidence, verified_tasks, reuse_successes, reuse_failures,
-          last_verified_at, created_at, updated_at
-        ) VALUES(?,?,?,?,?,?,?,?,'candidate',0.55,0,0,0,?,?,?)`,
-        [
-          id,
-          input.scope,
-          input.key,
-          input.category,
-          input.title,
-          input.guidance,
-          JSON.stringify([...input.triggerTerms]),
-          input.applicability,
-          nowMs,
-          nowMs,
-          nowMs,
-        ],
-      )
-      proc = getProcedure(input.scope, id)!
-    } else if (input.outcome === 'verified' && proc.status !== 'invalidated' && proc.status !== 'archived') {
-      db.run(
-        'UPDATE procedures SET title=?, guidance=?, trigger_terms=?, updated_at=? WHERE scope=? AND id=?',
-        [input.title, input.guidance, JSON.stringify([...input.triggerTerms]), nowMs, input.scope, proc.id],
-      )
-    }
-
-    db.run(
-      'INSERT OR IGNORE INTO procedure_evidence(scope, procedure_id, source, task_key, outcome, created_at) VALUES(?,?,?,?,?,?)',
-      [input.scope, proc.id, input.source, input.taskKey, input.outcome, nowMs],
-    )
-    return recomputeProcedureStats(input.scope, proc.id, input.outcome, nowMs)
-  }
-
-  function invalidateProcedure(scope: string, id: string, nowMs = Date.now()): boolean {
-    assertScope(scope)
-    const res = db.run(
-      "UPDATE procedures SET status='invalidated', confidence=0.1, updated_at=? WHERE scope=? AND id=? AND status != 'invalidated'",
-      [nowMs, scope, id],
-    )
-    return res.changes > 0
-  }
-
   function enqueueJob(input: {
     scope: string
     workKey: string
@@ -668,54 +324,7 @@ export function createLearningStore(db: Database) {
        WHERE scope=? AND status IN ('queued','deferred','leased') AND scope_generation < ?`,
       [nowMs, scope, gen],
     )
-    const affected = db.query<{ procedure_id: string }, [string]>(
-      `SELECT DISTINCT pe.procedure_id FROM procedure_evidence pe
-       JOIN exclusions ex ON ex.scope=pe.scope AND ex.source=pe.source
-       WHERE pe.scope=?`,
-    ).all(scope)
-    if (affected.length === 0) return
-    db.run(
-      `DELETE FROM procedure_evidence WHERE scope=? AND source IN (SELECT source FROM exclusions WHERE scope=?)`,
-      [scope, scope],
-    )
-    for (const { procedure_id } of affected) {
-      const current = getProcedure(scope, procedure_id)
-      if (!current) continue
-      const counts = db.query<{ vt: number; rs: number; rf: number }, [string, string]>(
-        `SELECT
-          count(DISTINCT CASE WHEN outcome='verified' THEN task_key END) AS vt,
-          coalesce(sum(CASE WHEN outcome='verified' THEN 1 ELSE 0 END), 0) AS rs,
-          coalesce(sum(CASE WHEN outcome='failed' THEN 1 ELSE 0 END), 0) AS rf
-         FROM procedure_evidence WHERE scope=? AND procedure_id=?`,
-      ).get(scope, procedure_id)
-      const vt = counts?.vt ?? 0
-      const rs = counts?.rs ?? 0
-      const rf = counts?.rf ?? 0
-
-      let status = current.status
-      let confidence = current.confidence
-      if (vt === 0) {
-        status = 'invalidated'
-        confidence = 0.1
-      } else if (status !== 'invalidated' && status !== 'archived') {
-        if (vt < 2 && status === 'active') {
-          status = 'candidate'
-        }
-        if ((status === 'candidate' && rf >= 1) || rf >= 2 || rf >= vt) {
-          status = 'invalidated'
-          confidence = 0.1
-        } else {
-          confidence = vt >= 2 ? Math.min(0.95, Number((0.55 + 0.15 * vt).toFixed(2))) : 0.55
-        }
-      }
-
-      db.run(
-        `UPDATE procedures
-         SET status=?, confidence=?, verified_tasks=?, reuse_successes=?, reuse_failures=?, updated_at=?
-         WHERE scope=? AND id=?`,
-        [status, confidence, vt, rs, rf, nowMs, scope, procedure_id],
-      )
-    }
+    procOps.reconcileForgottenProcedures(scope, nowMs)
   }
 
   function runRetention(
@@ -771,11 +380,11 @@ export function createLearningStore(db: Database) {
     findLatestFailedEpisode,
     markEpisodeRecovered,
     countEpisodes,
-    listProcedures,
-    getProcedure,
-    getProcedureByKey,
-    upsertProcedureWithEvidence,
-    invalidateProcedure,
+    listProcedures: procOps.listProcedures,
+    getProcedure: procOps.getProcedure,
+    getProcedureByKey: procOps.getProcedureByKey,
+    upsertProcedureWithEvidence: procOps.upsertProcedureWithEvidence,
+    invalidateProcedure: procOps.invalidateProcedure,
     enqueueJob,
     claimNextJob,
     finishJob,

@@ -17,6 +17,7 @@ import {
   V7_SCHEMA_OBJECTS,
 } from './schema.js'
 import { resolveProjectScope, type ScopeLocationInput } from './scope.js'
+import { listRelinkCandidates, relinkProjectScope } from './project-relink.js'
 import { createSkillStore } from './skill-store.js'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import type { Database } from 'bun:sqlite'
@@ -204,6 +205,11 @@ export async function openStorage() {
     metrics: activeDb ? createMetricsStore(activeDb) : undefined,
     skillsRootDir: activeFile ? () => skillsRootDir(activeFile) : undefined,
     resolveScope: activeDb ? (location?: ScopeLocationInput) => resolveProjectScope(activeDb, location) : undefined,
+    listProjects: activeDb ? (currentScopeId: string) => listRelinkCandidates(activeDb, currentScopeId) : undefined,
+    relinkScope: activeDb
+      ? (input: { fromScopeId: string; toScopeId: string; toWorktree: string; nowMs?: number }) =>
+          relinkProjectScope(activeDb, input)
+      : undefined,
     backupStore: activeDb && activeFile && activeDriver
       ? createBackupStore(activeDb, {
           backupsDir: () => backupsDirectory(activeFile),

@@ -23,6 +23,12 @@ test('extractVerifiedProjectFacts extracts normalized enums and drops env secret
     { runner: 'pytest' },
   )
   assert.deepEqual(extractVerifiedProjectFacts('npm test && yarn build'), { manager: 'yarn' })
+  assert.deepEqual(extractVerifiedProjectFacts('bun test'), { manager: 'bun', runner: 'bun-test' })
+  assert.deepEqual(extractVerifiedProjectFacts('cargo test'), { manager: 'cargo', runner: 'cargo-test' })
+  assert.deepEqual(extractVerifiedProjectFacts('go test ./...'), { manager: 'go', runner: 'go-test' })
+  assert.deepEqual(extractVerifiedProjectFacts('node --test tests/'), { runner: 'node-test' })
+  assert.deepEqual(extractVerifiedProjectFacts('uv run pytest -q'), { manager: 'uv', runner: 'pytest' })
+  assert.deepEqual(extractVerifiedProjectFacts('poetry install'), { manager: 'poetry' })
   assert.deepEqual(extractVerifiedProjectFacts('echo vitest'), {})
   assert.deepEqual(extractVerifiedProjectFacts('ls -la'), {})
   assert.deepEqual(extractVerifiedProjectFacts(''), {})

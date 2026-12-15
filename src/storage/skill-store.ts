@@ -1,192 +1,45 @@
 import { randomUUID } from 'node:crypto'
 import type { Database } from 'bun:sqlite'
 import { isValidScope } from './scope.js'
+import { createSkillCompanionOps } from './skill-companions-store.js'
+import {
+  COMPANION_STATUSES,
+  parseJsonList,
+  SKILL_EVOLUTION_MODES,
+  SKILL_STATUSES,
+  SKILL_VERSION_STATUSES,
+  toSkill,
+  toSkillVersion,
+  type CompanionStatus,
+  type SkillCompanionRecord,
+  type SkillEvaluationRecord,
+  type SkillEvolutionMode,
+  type SkillRecord,
+  type SkillRow,
+  type SkillSettings,
+  type SkillStatus,
+  type SkillVersionRecord,
+  type SkillVersionRow,
+  type SkillVersionStatus,
+} from './skill-types.js'
 
-export const SKILL_EVOLUTION_MODES = ['automatic', 'semi-automatic', 'manual'] as const
-export type SkillEvolutionMode = (typeof SKILL_EVOLUTION_MODES)[number]
-
-export const SKILL_STATUSES = ['draft', 'active', 'disabled', 'archived'] as const
-export type SkillStatus = (typeof SKILL_STATUSES)[number]
-
-export const SKILL_VERSION_STATUSES = ['draft', 'active', 'superseded', 'rolled_back', 'disabled'] as const
-export type SkillVersionStatus = (typeof SKILL_VERSION_STATUSES)[number]
-
-export const COMPANION_STATUSES = ['active', 'needs_revalidation', 'suspended'] as const
-export type CompanionStatus = (typeof COMPANION_STATUSES)[number]
-
-export type SkillSettings = {
-  scope: string
-  evolutionMode: SkillEvolutionMode
-  updatedAt: number
-}
-
-export type SkillVersionRecord = {
-  id: string
-  scope: string
-  skillRowId: string
-  version: number
-  content: string
-  contentHash: string
-  triggerText: string
-  prerequisites: string
-  workflow: string
-  exceptions: string
-  verification: string
-  positiveExamples: string[]
-  negativeExamples: string[]
-  evidenceRefs: string[]
-  diffSummary: string
-  status: SkillVersionStatus
-  createdAt: number
-}
-
-export type SkillRecord = {
-  id: string
-  scope: string
-  skillId: string
-  name: string
-  description: string
-  status: SkillStatus
-  activeVersion: number | null
-  sourceProcedureId: string | null
-  createdAt: number
-  updatedAt: number
-  activeContent?: SkillVersionRecord
-  latestVersion?: SkillVersionRecord
-}
-
-export type SkillEvaluationRecord = {
-  id: string
-  scope: string
-  skillRowId: string
-  version: number
-  source: string
-  outcome: 'passed' | 'regressed'
-  note: string
-  createdAt: number
-}
-
-export type SkillCompanionRecord = {
-  id: string
-  scope: string
-  targetSkillId: string
-  targetFingerprint: string
-  guidance: string
-  triggerTerms: string[]
-  status: CompanionStatus
-  createdAt: number
-  updatedAt: number
-}
-
-type SkillRow = {
-  id: string
-  scope: string
-  skill_id: string
-  name: string
-  description: string
-  status: SkillStatus
-  active_version: number | null
-  source_procedure_id: string | null
-  created_at: number
-  updated_at: number
-}
-
-type SkillVersionRow = {
-  id: string
-  scope: string
-  skill_row_id: string
-  version: number
-  content: string
-  content_hash: string
-  trigger_text: string
-  prerequisites: string
-  workflow: string
-  exceptions: string
-  verification: string
-  positive_examples: string
-  negative_examples: string
-  evidence_refs: string
-  diff_summary: string
-  status: SkillVersionStatus
-  created_at: number
-}
-
-type CompanionRow = {
-  id: string
-  scope: string
-  target_skill_id: string
-  target_fingerprint: string
-  guidance: string
-  trigger_terms: string
-  status: CompanionStatus
-  created_at: number
-  updated_at: number
+export {
+  COMPANION_STATUSES,
+  SKILL_EVOLUTION_MODES,
+  SKILL_STATUSES,
+  SKILL_VERSION_STATUSES,
+  type CompanionStatus,
+  type SkillCompanionRecord,
+  type SkillEvaluationRecord,
+  type SkillEvolutionMode,
+  type SkillRecord,
+  type SkillSettings,
+  type SkillStatus,
+  type SkillVersionRecord,
+  type SkillVersionStatus,
 }
 
 const MAX_RETAINED_VERSIONS = 6
-
-function parseJsonList(raw: string): string[] {
-  try {
-    const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter((x): x is string => typeof x === 'string')
-  } catch {
-    return []
-  }
-}
-
-function toSkillVersion(row: SkillVersionRow): SkillVersionRecord {
-  return {
-    id: row.id,
-    scope: row.scope,
-    skillRowId: row.skill_row_id,
-    version: row.version,
-    content: row.content,
-    contentHash: row.content_hash,
-    triggerText: row.trigger_text,
-    prerequisites: row.prerequisites,
-    workflow: row.workflow,
-    exceptions: row.exceptions,
-    verification: row.verification,
-    positiveExamples: parseJsonList(row.positive_examples),
-    negativeExamples: parseJsonList(row.negative_examples),
-    evidenceRefs: parseJsonList(row.evidence_refs),
-    diffSummary: row.diff_summary,
-    status: row.status,
-    createdAt: row.created_at,
-  }
-}
-
-function toSkill(row: SkillRow, activeContent?: SkillVersionRecord, latestVersion?: SkillVersionRecord): SkillRecord {
-  return {
-    id: row.id,
-    scope: row.scope,
-    skillId: row.skill_id,
-    name: row.name,
-    description: row.description,
-    status: row.status,
-    activeVersion: row.active_version,
-    sourceProcedureId: row.source_procedure_id,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-    activeContent,
-    latestVersion,
-  }
-}
-
-function toCompanion(row: CompanionRow): SkillCompanionRecord {
-  return {
-    id: row.id,
-    scope: row.scope,
-    targetSkillId: row.target_skill_id,
-    targetFingerprint: row.target_fingerprint,
-    guidance: row.guidance,
-    triggerTerms: parseJsonList(row.trigger_terms),
-    status: row.status,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  }
-}
 
 export type SkillStore = ReturnType<typeof createSkillStore>
 
@@ -314,7 +167,7 @@ export function createSkillStore(db: Database) {
     nowMs = Date.now(),
   ): { skill: SkillRecord; version: SkillVersionRecord } {
     assertScope(input.scope)
-    let row = db.query<SkillRow, [string, string]>(
+    const row = db.query<SkillRow, [string, string]>(
       'SELECT * FROM skills WHERE scope=? AND skill_id=?',
     ).get(input.scope, input.skillId)
 
@@ -513,134 +366,6 @@ export function createSkillStore(db: Database) {
     return getSkillByRowId(scope, skill.id)
   }
 
-  function recordEvaluation(input: {
-    scope: string
-    skillId: string
-    version?: number
-    source: string
-    outcome: 'passed' | 'regressed'
-    note: string
-    nowMs?: number
-  }): { inserted: boolean; rollback?: { action: 'rolled_back' | 'disabled'; skill: SkillRecord; version: number | null } } {
-    assertScope(input.scope)
-    const nowMs = input.nowMs ?? Date.now()
-    const skill = getSkillBySkillId(input.scope, input.skillId)
-    if (!skill) throw new Error('Skill not found')
-    const targetVer = input.version ?? skill.activeVersion ?? skill.latestVersion?.version
-    if (!targetVer || !getSkillVersion(input.scope, skill.id, targetVer)) {
-      throw new Error('Skill version not found')
-    }
-
-    const res = db.run(
-      `INSERT OR IGNORE INTO skill_evaluations(id, scope, skill_row_id, version, source, outcome, note, created_at)
-       VALUES(?,?,?,?,?,?,?,?)`,
-      [randomUUID(), input.scope, skill.id, targetVer, input.source, input.outcome, input.note, nowMs],
-    )
-    if (res.changes === 0) return { inserted: false }
-
-    if (input.outcome === 'regressed' && skill.status === 'active' && skill.activeVersion === targetVer) {
-      const rollback = rollbackSkill(input.scope, input.skillId, undefined, nowMs)
-      return { inserted: true, rollback }
-    }
-    return { inserted: true }
-  }
-
-  function listCompanions(
-    scope: string,
-    opts?: { statuses?: readonly CompanionStatus[]; limit?: number },
-  ): SkillCompanionRecord[] {
-    assertScope(scope)
-    const limit = Math.min(Math.max(opts?.limit ?? 30, 1), 50)
-    if (opts?.statuses && opts.statuses.length > 0) {
-      const placeholders = opts.statuses.map(() => '?').join(',')
-      return db.prepare<CompanionRow, Array<string | number>>(
-        `SELECT * FROM skill_companions WHERE scope=? AND status IN (${placeholders}) ORDER BY updated_at DESC LIMIT ?`,
-      ).all(scope, ...opts.statuses, limit).map(toCompanion)
-    }
-    return db.query<CompanionRow, [string, number]>(
-      'SELECT * FROM skill_companions WHERE scope=? ORDER BY updated_at DESC LIMIT ?',
-    ).all(scope, limit).map(toCompanion)
-  }
-
-  function getCompanion(scope: string, targetSkillId: string): SkillCompanionRecord | undefined {
-    assertScope(scope)
-    const row = db.query<CompanionRow, [string, string]>(
-      'SELECT * FROM skill_companions WHERE scope=? AND target_skill_id=?',
-    ).get(scope, targetSkillId)
-    return row ? toCompanion(row) : undefined
-  }
-
-  function upsertCompanion(
-    input: {
-      scope: string
-      targetSkillId: string
-      targetFingerprint: string
-      guidance: string
-      triggerTerms: readonly string[]
-    },
-    nowMs = Date.now(),
-  ): SkillCompanionRecord {
-    assertScope(input.scope)
-    const id = randomUUID()
-    db.run(
-      `INSERT INTO skill_companions(
-        id, scope, target_skill_id, target_fingerprint, guidance, trigger_terms, status, created_at, updated_at
-      ) VALUES(?,?,?,?,?,?,'active',?,?)
-      ON CONFLICT(scope, target_skill_id) DO UPDATE SET
-        target_fingerprint=excluded.target_fingerprint,
-        guidance=excluded.guidance,
-        trigger_terms=excluded.trigger_terms,
-        status='active',
-        updated_at=excluded.updated_at`,
-      [
-        id,
-        input.scope,
-        input.targetSkillId,
-        input.targetFingerprint,
-        input.guidance,
-        JSON.stringify([...input.triggerTerms]),
-        nowMs,
-        nowMs,
-      ],
-    )
-    return getCompanion(input.scope, input.targetSkillId)!
-  }
-
-  function setCompanionStatus(
-    scope: string,
-    targetSkillId: string,
-    status: CompanionStatus,
-    nowMs = Date.now(),
-  ): boolean {
-    assertScope(scope)
-    const res = db.run(
-      'UPDATE skill_companions SET status=?, updated_at=? WHERE scope=? AND target_skill_id=? AND status != ?',
-      [status, nowMs, scope, targetSkillId, status],
-    )
-    return res.changes > 0
-  }
-
-  function revalidateCompanion(
-    scope: string,
-    targetSkillId: string,
-    newFingerprint: string,
-    nowMs = Date.now(),
-  ): SkillCompanionRecord | undefined {
-    assertScope(scope)
-    const res = db.run(
-      "UPDATE skill_companions SET target_fingerprint=?, status='active', updated_at=? WHERE scope=? AND target_skill_id=?",
-      [newFingerprint, nowMs, scope, targetSkillId],
-    )
-    if (res.changes === 0) return undefined
-    return getCompanion(scope, targetSkillId)
-  }
-
-  function removeCompanion(scope: string, targetSkillId: string): boolean {
-    assertScope(scope)
-    const res = db.run('DELETE FROM skill_companions WHERE scope=? AND target_skill_id=?', [scope, targetSkillId])
-    return res.changes > 0
-  }
-
   function onScopeForget(scope: string, nowMs = Date.now()): boolean {
     assertScope(scope)
     const excluded = new Set(
@@ -669,6 +394,12 @@ export function createSkillStore(db: Database) {
     return changed
   }
 
+  const companionOps = createSkillCompanionOps(db, assertScope, {
+    getSkillBySkillId,
+    getSkillVersion,
+    rollbackSkill,
+  })
+
   return {
     skillRevision,
     getSkillSettings,
@@ -682,13 +413,7 @@ export function createSkillStore(db: Database) {
     promoteSkillVersion,
     rollbackSkill,
     disableSkill,
-    recordEvaluation,
-    listCompanions,
-    getCompanion,
-    upsertCompanion,
-    setCompanionStatus,
-    revalidateCompanion,
-    removeCompanion,
     onScopeForget,
+    ...companionOps,
   }
 }

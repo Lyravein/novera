@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import server from 'novera'
-import { health, novera } from 'novera/rpc'
+import server from '@lyravein/novera'
+import { doctor, health, novera } from '@lyravein/novera/rpc'
+import { logDiagnostic } from '../../dist/diagnostics/logger.js'
 import manifest from '../../package.json' with { type: 'json' }
 
 test('only coarse health is shared and each location releases its own registration', async () => {
@@ -34,4 +35,23 @@ test('only coarse health is shared and each location releases its own registrati
   assert.equal(novera.methods.status.input.safeParse({ project: 'A' }).success, false)
   await Promise.all([reloadA(), closeB()])
   assert.equal(active.size, 0)
+})
+
+test('doctor schema accepts subsystem failures and logDiagnostic omits sensitive messages', () => {
+  const base = { protocol: 1, version: manifest.version, server: 'ready', storage: 'ready', controls: 'locked' }
+  assert.equal(doctor.safeParse({ ...base, finding: 'lifecycle unavailable' }).success, true)
+  assert.equal(doctor.safeParse({ ...base, finding: 'skills unavailable' }).success, true)
+
+  const originalError = console.error
+  const lines = []
+  console.error = (...args) => lines.push(args.join(' '))
+  try {
+    const err = Object.assign(new Error('SECRET_PATH_/home/user/novera.db'), { code: 'EACCES' })
+    logDiagnostic('lifecycle', 'attach_failed', err)
+  } finally {
+    console.error = originalError
+  }
+  assert.equal(lines.length, 1)
+  assert.equal(lines[0], '[novera] lifecycle: attach_failed (EACCES)')
+  assert.equal(lines[0].includes('SECRET_PATH'), false)
 })

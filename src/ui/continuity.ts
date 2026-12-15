@@ -30,7 +30,16 @@ type BootstrapCursorItem = {
   importedFacts: number
 }
 
-export type ContinuityCommand = 'handoff' | 'resume' | 'import'
+export type ContinuityCommand = 'handoff' | 'resume' | 'import' | 'relink'
+
+type ProjectCandidateItem = {
+  id: string
+  directory: string
+  existsOnDisk: boolean
+  memoryCount: number
+  procedureCount: number
+  skillCount: number
+}
 
 export async function runContinuityCommand(deps: {
   ctx: TuiContext
@@ -126,6 +135,37 @@ export async function runContinuityCommand(deps: {
     } else if (outcome === 'stale') {
       ctx.ui.toast.show({ message: 'Changed before confirm' })
     }
+    return
+  }
+
+  if (command === 'relink') {
+    const listed = await client.request<{ projects: ProjectCandidateItem[] }>('read.projects', {
+      scopeKind: 'project',
+    }, signal)
+    if (!listed.ok || signal.aborted || !isSameLocation()) return
+    if (listed.data.projects.length === 0) {
+      ctx.ui.toast.show({ message: 'No other project scopes with data to relink' })
+      return
+    }
+    const sourceScopeId = await ctx.ui.dialog.select<string>({
+      title: 'Relink from previous project scope',
+      options: listed.data.projects.map((p) => ({
+        title: `${p.existsOnDisk ? '[exists]' : '[moved]'} ${p.directory}`,
+        value: p.id,
+        description: `${p.memoryCount} mem, ${p.procedureCount} procs, ${p.skillCount} skills`,
+      })),
+    })
+    if (!sourceScopeId || signal.aborted || !isSameLocation()) return
+    const prev = await client.request<PreviewData>('preview', {
+      type: 'project.relink',
+      scopeKind: 'project',
+      sourceScopeId,
+    }, signal)
+    if (!prev.ok) return
+    const outcome = await confirmAndCommit(prev.data)
+    if (signal.aborted || !isSameLocation()) return
+    if (outcome === 'committed') ctx.ui.toast.show({ message: 'Project scope relinked', variant: 'success' })
+    else if (outcome === 'stale') ctx.ui.toast.show({ message: 'Changed before confirm; retry' })
     return
   }
 

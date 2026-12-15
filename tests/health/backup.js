@@ -3,11 +3,11 @@ import { createHash, randomUUID as uuid } from 'node:crypto'
 import { closeSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readZip, writeZip } from '../node_modules/novera/dist/backup/zip.js'
-import { connectLocalControl } from '../node_modules/novera/dist/control/client.js'
-import { startLocalControlServer } from '../node_modules/novera/dist/control/server.js'
-import { createApprovalService } from '../node_modules/novera/dist/privacy/approvals.js'
-import { openStorage } from '../node_modules/novera/dist/storage/index.js'
+import { readZip, writeZip } from '../node_modules/@lyravein/novera/dist/backup/zip.js'
+import { connectLocalControl } from '../node_modules/@lyravein/novera/dist/control/client.js'
+import { startLocalControlServer } from '../node_modules/@lyravein/novera/dist/control/server.js'
+import { createApprovalService } from '../node_modules/@lyravein/novera/dist/privacy/approvals.js'
+import { openStorage } from '../node_modules/@lyravein/novera/dist/storage/index.js'
 
 function writePrivateZip(dir, name, bytes) {
   const target = join(dir, name)

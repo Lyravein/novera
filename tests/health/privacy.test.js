@@ -26,11 +26,29 @@ test('validateMemoryBody accepts clean text and rejects secrets without echoing 
     '{"api_key": "CANARY_JSON_KEY"}',
     '{"password":"CANARY_JSON_PASS"}',
     "'access_key': 'CANARY_QUOTED'",
+    'kata sandi wifi kantor CANARY_WIFI_99',
+    'password akun saya adalah CANARY_PASS_01',
+    'api key CANARY_APIKEY_1234',
+    'PIN ATM saya 123456',
+    'OTP loginnya 847291',
+    'NIK 3201234567890123',
+    'NPWP 12.345.678.9-012.345',
+    'CVV 942',
   ]
   for (const sample of secretInputs) {
     const res = validateMemoryBody(sample)
-    assert.equal(res.ok, false)
+    assert.equal(res.ok, false, `Expected sensitive rejection for: ${sample}`)
     assert.equal(JSON.stringify(res).includes('CANARY'), false)
+  }
+
+  const safeTechnicalInputs = [
+    'Use argon2 for password hashing',
+    'Store api key in environment variables',
+    'Never log user password or token',
+    'Pin dependency versions cleanly in package.json',
+  ]
+  for (const sample of safeTechnicalInputs) {
+    assert.equal(validateMemoryBody(sample).ok, true, `Unexpected rejection for: ${sample}`)
   }
   assert.equal(validateDestination('openai/gpt-5'), 'openai/gpt-5')
   assert.equal(validateDestination('https://user:pass@example.com'), undefined)

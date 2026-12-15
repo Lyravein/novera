@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { chmodSync, closeSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
 import { hostname } from 'node:os'
 import { StringDecoder } from 'node:string_decoder'
@@ -136,6 +136,11 @@ export async function startLocalControlServer(deps: {
       send(socket, res.ok ? { id: req.id, ok: true, data: res.data } : { id: req.id, ok: false, code: res.code })
       return
     }
+    if (req.op === 'read.projects') {
+      const res = deps.approvals.readProjects(viewer, deps.projectScope)
+      send(socket, res.ok ? { id: req.id, ok: true, data: res.data } : { id: req.id, ok: false, code: res.code })
+      return
+    }
     if (req.op === 'preview') {
       const sendPreview = () => {
         const res = deps.approvals.preview(viewer, deps.projectScope, req.payload)
@@ -201,6 +206,16 @@ export async function startLocalControlServer(deps: {
     socket.on('error', cleanupSocket)
   })
 
+  const runtimeStat = lstatSync(runtimeDir)
+  if (
+    runtimeStat.isSymbolicLink() ||
+    !runtimeStat.isDirectory() ||
+    runtimeStat.uid !== process.getuid?.() ||
+    (runtimeStat.mode & 0o077) !== 0
+  ) {
+    throw new Error('Unsafe control runtime directory')
+  }
+
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
     server.listen(sockFile, () => {
@@ -226,6 +241,7 @@ export async function startLocalControlServer(deps: {
         renameSync(tmp, descFile)
         resolve()
       } catch (error) {
+        rmSync(sockFile, { force: true })
         reject(error)
       }
     })

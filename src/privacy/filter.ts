@@ -39,6 +39,86 @@ function hasCardNumber(text: string): boolean {
   return false
 }
 
+const NATURAL_CREDENTIAL_RE =
+  /\b(kata\s+sandi|sandi|password|passwd|passphrase|api\s+key|secret\s+key|access\s+key|access\s+token|refresh\s+token|private\s+key|client\s+secret)(nya)?\b/gi
+const NATURAL_PIN_RE = /\b(pin|otp|cvv|cvc)(nya)?\b/gi
+const NIK_KEYWORD_RE = /\b(?:nik|no\.?\s*ktp|nomor\s+ktp)\b/gi
+const NPWP_KEYWORD_RE = /\bnpwp\b/gi
+const PROSE_STOPWORDS = new Set([
+  'in', 'is', 'are', 'or', 'and', 'the', 'for', 'to', 'of', 'with', 'from', 'into', 'via',
+  'di', 'ke', 'dari', 'dan', 'atau', 'untuk', 'dengan', 'yang', 'tidak', 'jangan', 'bukan',
+  'hashing', 'hash', 'storage', 'rotation', 'policy', 'policies', 'variable', 'variables',
+  'env', 'environment', 'file', 'files', 'manager', 'prompt', 'prompts', 'header', 'headers',
+])
+
+function stripTrailingPunct(token: string): string {
+  return token.replace(/^["'`([{]+|["'`)\]},.;:!?]+$/g, '')
+}
+
+function hasNaturalLanguageSecret(body: string): boolean {
+  for (const m of body.matchAll(NIK_KEYWORD_RE)) {
+    const idx = (m.index ?? 0) + m[0].length
+    const compact = body.slice(idx, idx + 64).replace(/[\s-]+/g, '')
+    if (/\d{16}/.test(compact)) return true
+  }
+
+  for (const m of body.matchAll(NPWP_KEYWORD_RE)) {
+    const idx = (m.index ?? 0) + m[0].length
+    const compact = body.slice(idx, idx + 64).replace(/[\s.-]+/g, '')
+    if (/\d{15,16}/.test(compact)) return true
+  }
+
+  for (const m of body.matchAll(NATURAL_PIN_RE)) {
+    const kind = m[1].toLowerCase()
+    const idx = (m.index ?? 0) + m[0].length
+    const rawSlice = body.slice(idx, idx + 48)
+    const sentenceEnd = rawSlice.search(/[\n.!?;]/)
+    const trailing = sentenceEnd === -1 ? rawSlice : rawSlice.slice(0, sentenceEnd)
+    if (kind === 'pin' && /^\s*(?:version|versions|dependency|dependencies|package|packages|node|bun|sdk)\b/i.test(trailing)) {
+      continue
+    }
+    if ((kind === 'cvv' || kind === 'cvc') && /\b\d{3,4}\b/.test(trailing)) return true
+    if ((kind === 'pin' || kind === 'otp') && /\b\d{4,8}\b/.test(trailing)) return true
+  }
+
+  for (const m of body.matchAll(NATURAL_CREDENTIAL_RE)) {
+    const hasNya = Boolean(m[2])
+    const idx = (m.index ?? 0) + m[0].length
+    const rawSlice = body.slice(idx, idx + 80)
+    const sentenceEnd = rawSlice.search(/[\n.!?;]/)
+    const trailing = sentenceEnd === -1 ? rawSlice : rawSlice.slice(0, sentenceEnd)
+
+    if (/^\s*[:=]\s*["'`]?[^\s,;'"`]{3,}/.test(trailing)) return true
+
+    const words = trailing.trim().split(/\s+/).filter(Boolean)
+    if (words.length === 0) continue
+
+    const first = stripTrailingPunct(words[0])
+    if (hasNya && first.length >= 3 && !PROSE_STOPWORDS.has(first.toLowerCase())) {
+      return true
+    }
+
+    for (let i = 0; i < Math.min(words.length, 4); i++) {
+      const clean = stripTrailingPunct(words[i])
+      const lower = clean.toLowerCase()
+      if (clean.length >= 6 && (/\d/.test(clean) || /[_-]/.test(clean)) && !PROSE_STOPWORDS.has(lower)) {
+        return true
+      }
+      const isConnector = lower === 'adalah' || lower === 'yaitu' || lower === 'is' || lower === '=' || lower === ':'
+      const isPossessive = lower === 'saya' || lower === 'ku' || lower === 'aku' || lower === 'my' || lower === 'our' || lower === 'admin'
+      if ((isConnector || isPossessive) && i + 1 < words.length) {
+        const nextClean = stripTrailingPunct(words[i + 1])
+        const nextLower = nextClean.toLowerCase()
+        if (nextClean.length >= 4 && !PROSE_STOPWORDS.has(nextLower)) {
+          return true
+        }
+      }
+    }
+  }
+
+  return false
+}
+
 export type BodyValidation =
   | { ok: true; body: string }
   | { ok: false; reason: 'invalid' | 'sensitive' }
@@ -56,6 +136,7 @@ export function validateMemoryBody(raw: unknown): BodyValidation {
     if (pattern.test(body)) return { ok: false, reason: 'sensitive' }
   }
   if (hasCardNumber(body)) return { ok: false, reason: 'sensitive' }
+  if (hasNaturalLanguageSecret(body)) return { ok: false, reason: 'sensitive' }
   return { ok: true, body }
 }
 

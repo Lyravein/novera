@@ -60,8 +60,8 @@ Use a disposable packaged plugin, synthetic sessions and a deterministic local m
 
 Evidence: [plugin management](https://opencode.ai/docs/plugins/), [package layout](https://opencode.ai/docs/build/plugins/), local OpenCode 2.5.1 CLI help and the registry probe below.
 
-- One global entry loads both parts. Prefer the CLI to editing config. After publication, target `opencode plugin add novera` (final public npm package name availability unverified). `plugin add` accepts npm and Git specs, not local tarballs. Configure local directories directly.
-- Recommend a bare package name for manual updates (`opencode plugin check`, then `opencode plugin update novera`). Current docs distinguish exact pins (skipped) from ranges and `@latest` (automatic checks at startup and every 24 hours). Test against 2.5.1 before promising these semantics.
+- One global entry under `"plugins"` in `opencode.json` loads both parts. Prefer the CLI to editing config. After publication, target `opencode plugin add @lyravein/novera@^0.1.0` (scoped name `@lyravein/novera` verified available on npm on 2026-12-15). `plugin add` accepts npm and Git specs, not local tarballs. Configure local `file://` directories directly for development.
+- Recommend `@lyravein/novera@^0.1.0` for auto-updating patch releases (`opencode plugin check`, then `opencode plugin update`). OpenCode distinguishes bare names, exact pins, and `file://` paths (not auto-updated) from ranges and `@latest` (automatic checks at startup and every 24 hours). Test against 2.5.1 before promising these semantics.
 - Ship ready-to-load files and declared dependencies, with no install-time compilation. Verify clean resolution without user-installed npm, Bun or SQLite. Cached startup is documented; test local retrieval with registry unavailable and no model. An empty cache still needs a package source. Platform evidence is limited to [CachyOS x64](03-storage.md#packaged-server-tests).
 - On first use, initialize [server data](03-storage.md#logical-schema) independently of package and cache directories. Serialize initialization across locations. Before migration, take a consistent snapshot; use transactional, versioned steps. Reject writes on a newer schema. Host fallback to previous code does not undo a database change.
 - `opencode plugin remove <configured-spec>` removes global configuration. Retain user data by design; verify removal, restart and reinstall against synthetic records. Check for separate project registrations. Keep explicit erasure separate.
@@ -77,7 +77,7 @@ Evidence: [plugin management](https://opencode.ai/docs/plugins/), [package layou
 
 ## Proposed package
 
-TypeScript ESM, package name `novera` (public npm registry availability unverified). Server entry `.`, terminal entry `./tui`, shared contract `./rpc`, Desktop GUI bundle `./gui-experimental`. Register the package once under global `plugins` in `opencode.json`. OpenTUI and SolidJS for TUI slots/panels, plus Vite + SolidJS CommonJS bundle for OpenCode Desktop GUI (see [TUI and Doctor](08-doctor.md#ui-surfaces-tui-and-desktop-gui---2026-12-15) and [Roadmap](10-roadmap.md#post-stage-5-status-and-backlog)).
+TypeScript ESM, package name `@lyravein/novera` (plugin ID `novera`). Server entry `.`, terminal entry `./tui`, shared contract `./rpc`, Desktop GUI bundle `./gui-experimental`. Register the package once under global `"plugins"` in `opencode.json`. OpenTUI and SolidJS for TUI slots/panels, plus Vite + SolidJS CommonJS bundle for OpenCode Desktop GUI (see [TUI and Doctor](08-doctor.md#ui-surfaces-tui-and-desktop-gui---2026-12-15) and [Roadmap](10-roadmap.md#post-stage-5-status-and-backlog)).
 
 ```text
 TUI → typed RPC → server policy and scope checks → domain services → SQLite

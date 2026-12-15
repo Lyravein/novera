@@ -2,11 +2,11 @@ import assert from 'node:assert/strict'
 import { lstatSync, realpathSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { hostname } from 'node:os'
-import { connectLocalControl } from '../node_modules/novera/dist/control/client.js'
-import { controlRuntimeDir, descriptorPath } from '../node_modules/novera/dist/control/paths.js'
-import { startLocalControlServer } from '../node_modules/novera/dist/control/server.js'
-import { createApprovalService } from '../node_modules/novera/dist/privacy/approvals.js'
-import { openStorage } from '../node_modules/novera/dist/storage/index.js'
+import { connectLocalControl } from '../node_modules/@lyravein/novera/dist/control/client.js'
+import { controlRuntimeDir, descriptorPath } from '../node_modules/@lyravein/novera/dist/control/paths.js'
+import { startLocalControlServer } from '../node_modules/@lyravein/novera/dist/control/server.js'
+import { createApprovalService } from '../node_modules/@lyravein/novera/dist/privacy/approvals.js'
+import { openStorage } from '../node_modules/@lyravein/novera/dist/storage/index.js'
 
 export async function exerciseControls(projectDir, otherDir) {
   const storage = await openStorage()
