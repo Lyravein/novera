@@ -92,7 +92,7 @@ function checkSchema(db: Connection): Finding {
 }
 
 function sync(path: string) {
-  const fd = openSync(path, 'r')
+  const fd = openSync(path, process.platform === 'win32' ? 'r+' : 'r')
   try { fsyncSync(fd) } finally { closeSync(fd) }
 }
 

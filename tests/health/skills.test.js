@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import test from 'node:test'
 import { reconcileCompanions, selectCompanionLines } from '../../dist/skills/companions.js'
 import { previewSkillAction } from '../../dist/privacy/skill-actions.js'
@@ -173,11 +173,14 @@ test('publisher keeps drafts staged, publishes 0600 SKILL.md, and reconciles dis
   try {
     const scope = '11111111-1111-4111-8111-111111111111'
     const staged = stageSkillDraft(root, scope, 'novera-test-skill', 1, '# Draft\n')
-    assert.ok(staged.includes('/staging/'))
+    assert.ok(staged.includes(`${sep}staging${sep}`))
     assert.equal(existsSync(publishedSkillPath(root, scope, 'novera-test-skill')), false)
 
     const pub = publishSkillAtomically(root, scope, 'novera-test-skill', '# Active v1\n')
-    assert.equal(lstatSync(pub).mode & 0o777, 0o600)
+    assert.equal(lstatSync(pub).isFile(), true)
+    if (process.platform !== 'win32') {
+      assert.equal(lstatSync(pub).mode & 0o777, 0o600)
+    }
     assert.equal(readFileSync(pub, 'utf8'), '# Active v1\n')
 
     reconcilePublishedSkills(root, scope, [

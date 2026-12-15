@@ -26,7 +26,7 @@ try {
   assert.ok(storage.resolveScope, 'Expected resolveScope')
   assert.ok(storage.skillsRootDir, 'Expected skillsRootDir')
 
-  const scope = storage.resolveScope({ directory: projectDir })
+  const scope = storage.resolveScope({ directory: projectDir, project: { id: 'win-smoke', canonical: projectDir } })
   assert.ok(scope?.id, 'Expected resolved project scope')
 
   const saved = storage.privateStore.remember(scope.id, {
