@@ -44,8 +44,8 @@ try {
   assert.ok(backupsDir.includes('backups'))
   const skillsDir = storage.skillsRootDir()
   assert.ok(skillsDir.includes('skills'))
-  const snapshotName = storage.backupStore.preRestoreSnapshot()
-  assert.ok(snapshotName.includes('pre-restore'))
+  const restoreRes = storage.backupStore.applyRestore({ scope: scope.id, mode: 'merge', records: [] })
+  assert.ok(restoreRes.snapshotFile.includes('pre-restore'))
 
   console.log(`PASS: openStorage() bun:sqlite smoke test on ${process.platform}-${process.arch}`)
 } finally {
