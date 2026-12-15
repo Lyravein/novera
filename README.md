@@ -6,6 +6,7 @@
 
 Local-first memory, session continuity, adaptive learning, and skill evolution engine for AI coding agents.
 
+[![npm: @lyravein/novera](https://img.shields.io/npm/v/%40lyravein%2Fnovera?style=flat-square&color=CB3837)](https://www.npmjs.com/package/@lyravein/novera)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square)](LICENSE)
 [![TypeScript: ESM](https://img.shields.io/badge/TypeScript-ESM-3178C6?style=flat-square)](package.json)
 [![Storage: SQLite + FTS5](https://img.shields.io/badge/Storage-SQLite%20%2B%20FTS5%20(v7)-003B57?style=flat-square)](docs/03-storage.md)
@@ -44,7 +45,7 @@ flowchart LR
 
   subgraph State["Local State"]
     DB["SQLite + FTS5 (WAL, 0600)"]
-    IPC["Owner-Only IPC (Unix Socket)"]
+    IPC["Owner-Only IPC (Unix Socket / Named Pipe)"]
     GRP["Graphify (Optional, Read-Only)"]
   end
 
@@ -68,9 +69,9 @@ See [Module Architecture](docs/ARCHITECTURE.md) and [Production Architecture](do
 | Area | Capabilities (Stages 0-5) |
 |---|---|
 | **Memory & Storage** | Scoped SQLite + FTS5 (`schema v1-v7`), WAL mode, `0700`/`0600` path permissions, transactional pre-migration snapshots (`v1->v7`..`v6->v7`). |
-| **Privacy & Approvals** | Out-of-band Linux `0600` Unix domain socket IPC, single-use preview/commit approvals with TTL & revision drift checks, revocable default-deny outbound disclosure grants, and secret filtering. |
-| **Continuity** | Worktree-isolated handoff checkpoints, native compaction preservation, model-switch budget scaling, and bounded 30-day historical import with cursor resume and fork deduplication. |
-| **Adaptive Learning** | Failure-to-recovery episode capture, single-concurrency leased reflection with deterministic offline fallback, verified-free model selection (`auto`, `custom`, `local`, `offline`), and retention sweeps. |
+| **Privacy & Approvals** | Out-of-band Linux `0600` Unix domain socket IPC and Windows named-pipe IPC with 256-bit tokens, single-use preview/commit approvals with TTL & revision drift checks, revocable default-deny outbound disclosure grants, and natural-language secret filtering. |
+| **Continuity** | Worktree-isolated handoff checkpoints, native compaction preservation, model-switch budget scaling, `/novera relink` for moved/renamed project folders, and bounded 30-day historical import with cursor resume and fork deduplication. |
+| **Adaptive Learning** | Opportunistic idle reflection and retention sweeps across 9 episode categories, single-concurrency leased reflection with deterministic offline fallback, and verified-free model selection (`auto`, `custom`, `local`, `offline`). |
 | **Skill Evolution** | Learned skills (`novera-*`) with active + 5 versions and automatic rollback/disable on regression, plus SHA-256 manual-skill companion guidance without altering manual or third-party skills. |
 | **Retrieval & Diagnostics** | Bidirectional Indonesian-English query expansion, weighted relevance ranking (`MIN_RELEVANCE_SCORE = 0.22`), optional read-only Graphify integration, `/novera stats` trends, and privacy-sanitized `/novera report`. |
 
@@ -83,7 +84,7 @@ Measured on CachyOS x64 Linux with OpenCode 2.5.1 (`npm test` and `npm run eval`
 | **Multilingual Recall (`npm run eval`)** | `4/4` with Novera vs `0/4` baseline (`0` irrelevant injections) |
 | **Warm FTS5 Latency (10,000 records)** | `p95 = 24 ms` (`< 50 ms` target) |
 | **Offline Extra Model Calls** | `0` |
-| **Automated Test Suite (`npm test`)** | `41/41` Node unit/eval tests + `tests/health/run.py` + `live-stage1.py` through `live-stage5.py` passed |
+| **Automated Test Suite (`npm test`)** | `46/46` Linux Node unit/eval tests (`47/47` on Windows CI with live named-pipe IPC + `bun:sqlite` smoke test) + `tests/health/run.py` + `live-stage1.py` through `live-stage5.py` passed |
 
 ## Quick Start
 
@@ -170,7 +171,7 @@ For local development from source (bare package names, exact pins, and `file://`
 | Script | Purpose |
 |---|---|
 | `npm run build` | Compile TypeScript (`src/` to `dist/`) |
-| `npm test` | Build and run all 41 Node unit/eval tests, PTY/upgrade-snapshot suite (`tests/health/run.py`), and live Stages 1-5 |
+| `npm test` | Build and run all Node unit/eval tests (`46/46` Linux, `47/47` Windows CI), PTY/upgrade-snapshot suite (`tests/health/run.py`), and live Stages 1-5 |
 | `npm run eval` | Build and run the multilingual retrieval vs baseline evaluation harness |
 | `npm run test:live` | Build and run `tests/integration/live-stage1.py` through `live-stage5.py` |
 
@@ -180,6 +181,7 @@ For local development from source (bare package names, exact pins, and `file://`
 |---|---|
 | [Session Handoff & Index](docs/START-HERE.md) | Current state, verification summary, and topic index |
 | [Module Architecture](docs/ARCHITECTURE.md) | One-line responsibility index for every module under `src/` |
+| [Changelog](CHANGELOG.md) | Release history and platform compatibility notes |
 | [Release Guide](docs/RELEASING.md) | Versioning policy, tarball verification, and npm publish steps |
 | [Product Decisions A-S](docs/01-decisions.md) | Core product defaults, scope, and privacy boundaries |
 | [OpenCode Contracts](docs/02-opencode.md) | OpenCode 2.5.1 API findings, lifecycle hooks, and distribution probes |
