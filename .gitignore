@@ -2,7 +2,30 @@ node_modules/
 dist/
 *.tgz
 __pycache__/
-.DS_Store
+
+# Secrets and environment files
+.env
+.env.*
+!.env.example
+
+# Local SQLite databases, private state, and backup archives
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+.novera/
+novera-backup-*.zip
+
+# Logs, caches, build artifacts, and OS/IDE noise
+*.log
+coverage/
+.vite/
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
