@@ -7,7 +7,8 @@ One-line responsibility index for modules under `src/`:
 - `src/adapters/opencode/skills.ts`: OpenCode skill transform/reload adapter publishing active `novera-*` skills and reconciling manual-skill companions.
 - `src/tui.tsx`: OpenCode TUI plugin entrypoint registering `/novera` commands, help picker, panel/router views, and footer/sidebar status slots.
 - `src/rpc.ts`: Shared Zod schemas and coarse health RPC contract (`status`, `doctorSummary`).
-- `src/storage/index.ts`: SQLite initialization, `0700`/`0600` path checks, WAL/FTS5 verification, and pre-migration snapshots.
+- `src/storage/index.ts`: SQLite initialization, owner-only path checks, WAL/FTS5 verification, and pre-migration snapshots.
+- `src/storage/fs-guard.ts`: Cross-platform data/runtime path resolution (`XDG`/`HOME` on Linux, `LOCALAPPDATA`/`APPDATA`/`USERPROFILE` on Windows), symlink/reparse-point guards, and POSIX permission/fsync helpers.
 - `src/storage/schema.ts`: Versioned SQLite DDL migrations (v1-v7) and expected schema object lists.
 - `src/storage/scope.ts`: Internal project UUID resolution from canonical real paths and host project IDs.
 - `src/storage/project-relink.ts`: Candidate discovery and transactional scope migration for moved or renamed project folders.
@@ -25,7 +26,7 @@ One-line responsibility index for modules under `src/`:
 - `src/storage/metrics-store.ts`: Aggregate 30-day retrieval latency, token estimates, slow-skip counters, and daily trend summaries.
 - `src/integrations/graphify.ts`: Optional read-only `graphify-out/graph.json` inspector and secret-filtered module summary selector.
 - `src/diagnostics/logger.ts`: Privacy-sanitized diagnostic logger emitting component and error codes without private content.
-- `src/diagnostics/platform.ts`: Honest host platform compatibility matrix (`linux-x64` verified; non-Linux unverified/locked).
+- `src/diagnostics/platform.ts`: Honest host platform compatibility matrix (`linux-x64` verified; `win32-x64` unverified pending host test) and privacy-safe `/novera doctor` summary formatter.
 - `src/diagnostics/report.ts`: Aggregate dashboard statistics and privacy-sanitized Doctor report formatter.
 - `src/skills/validator.ts`: Skill ID/format/safety validation, secret filtering, and manual/learned duplicate detection.
 - `src/skills/publisher.ts`: Owner-only `skills/staging/` and `skills/learned/` atomic `SKILL.md` writer and startup reconciler.
@@ -52,10 +53,10 @@ One-line responsibility index for modules under `src/`:
 - `src/privacy/continuity-actions.ts`: Preview validation and transactional commit handlers for handoff checkpoints and historical bootstrap controls.
 - `src/privacy/learning-actions.ts`: Preview validation and transactional commit handlers for learning settings, procedure invalidation, and retention sweeps.
 - `src/privacy/skill-actions.ts`: Preview validation and transactional commit handlers for skill evolution modes, drafts, promotions, rollbacks, evaluations, and companions.
-- `src/control/paths.ts`: Linux `0700` runtime directory, descriptor/socket path derivation, and stale PID pruning.
-- `src/control/protocol.ts`: Strict Zod schemas for NDJSON local control descriptors, requests, and responses.
-- `src/control/server.ts`: Owner-only `0600` Unix domain socket server with per-instance token verification and reload-safe cleanup.
-- `src/control/client.ts`: Fail-closed local control client verifying loopback server info, `/proc/<pid>` UID, and socket permissions.
+- `src/control/paths.ts`: Cross-platform control runtime directory, descriptor/socket/named-pipe path derivation, and stale PID pruning.
+- `src/control/protocol.ts`: Strict Zod schemas for NDJSON local control descriptors (Unix socket or Windows named pipe), requests, and responses.
+- `src/control/server.ts`: Owner-only local control server (`0600` Unix domain socket on Linux, named pipe on Windows) with per-instance token verification and reload-safe cleanup.
+- `src/control/client.ts`: Fail-closed local control client verifying loopback server info, process ownership/liveness, descriptor safety, and transport endpoint.
 - `src/ui/commands.ts`: Shared `/novera` subcommand catalog and category metadata for TUI and Desktop GUI.
 - `src/ui/help.ts`: Interactive searchable `/novera help` command picker dialog for OpenCode TUI.
 - `src/ui/panel.tsx`: OpenTUI + SolidJS status badge and session panel/dashboard view for `/novera panel` and UI slots.
@@ -67,7 +68,7 @@ One-line responsibility index for modules under `src/`:
 - `src/ui/stats.ts`: TUI dialog flows for `/novera stats` trends and `/novera report` sanitized diagnostic summaries.
 - `src/gui.tsx`: OpenCode Desktop GUI entrypoint (`./gui-experimental`) registering Command Palette, `/novera`, side `Panel`, `SettingsPage`, and `ComposerPill`.
 - `src/gui/ipc.ts`: Effect Schema Electron IPC contract (`novera.control`) between Desktop renderer windows and main process.
-- `src/gui/main.ts`: Desktop Electron main-process bridge enforcing `sameMachine === true` and proxying to Linux `0600` local control IPC.
+- `src/gui/main.ts`: Desktop Electron main-process bridge enforcing `sameMachine === true` and proxying to local control IPC (Linux Unix socket or Windows named pipe).
 - `src/gui/control-client.ts`: Desktop renderer target resolution, local control IPC client wrapper, and confirmation dialog helper.
 - `src/gui/domain-actions.ts`: Desktop GUI dialog workflows for continuity, relink, learning, skills, backups, and stats commands.
 - `src/gui/actions.ts`: Desktop GUI health, memory/grants flows, and `/novera` command dispatcher.

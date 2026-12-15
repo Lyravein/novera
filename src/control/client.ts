@@ -4,7 +4,15 @@ import { createConnection } from 'node:net'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
-import { controlRuntimeDir, descriptorPath } from './paths.js'
+import { isSafeOwnerFileStat, isSupportedDataPlatform } from '../storage/fs-guard.js'
+import {
+  controlRuntimeDir,
+  descriptorPath,
+  isNamedPipePath,
+  isProcessAlive,
+  isSocketName,
+  pipePath,
+} from './paths.js'
 import { ControlDescriptor, ControlResponse, MAX_CONTROL_RESPONSE_BYTES, type ControlRequest } from './protocol.js'
 
 export type ServerIdentityInfo = {
@@ -50,9 +58,11 @@ export async function connectLocalControl(options: {
   timeoutMs?: number
 }): Promise<LocalControlClient | undefined> {
   try {
-    if (process.platform !== 'linux' || typeof process.getuid !== 'function') return undefined
+    const isWindows = process.platform === 'win32'
+    if (!isSupportedDataPlatform(process.platform)) return undefined
+    if (!isWindows && typeof process.getuid !== 'function') return undefined
     if (hasRemoteServerArg(options.argv)) return undefined
-    const uid = process.getuid()
+    const uid = !isWindows ? process.getuid!() : undefined
     const info = options.serverInfo
     if (
       !info ||
@@ -67,21 +77,21 @@ export async function connectLocalControl(options: {
       return undefined
     }
 
-    const procStat = lstatSync(`/proc/${info.pid}`)
-    if (procStat.uid !== uid) return undefined
+    if (isWindows) {
+      // Windows has no /proc/<pid> UID metadata; verify process liveness and rely on
+      // the per-user profile ACL on the descriptor directory plus the 256-bit random token.
+      if (!isProcessAlive(info.pid)) return undefined
+    } else {
+      const procStat = lstatSync(`/proc/${info.pid}`)
+      if (procStat.uid !== uid) return undefined
+    }
     if (!options.directory) return undefined
 
     const canonicalDir = realpathSync(options.directory)
     const runtimeDir = controlRuntimeDir()
     const descFile = descriptorPath(runtimeDir, info.pid, canonicalDir)
     const descStat = lstatSync(descFile)
-    if (
-      descStat.isSymbolicLink() ||
-      !descStat.isFile() ||
-      descStat.uid !== uid ||
-      descStat.nlink !== 1 ||
-      (descStat.mode & 0o077) !== 0
-    ) {
+    if (!isSafeOwnerFileStat(descStat, { uid })) {
       return undefined
     }
 
@@ -92,15 +102,25 @@ export async function connectLocalControl(options: {
       return undefined
     }
 
-    const sockFile = join(runtimeDir, descriptor.socket)
-    const sockStat = lstatSync(sockFile)
-    if (sockStat.isSymbolicLink() || !sockStat.isSocket() || sockStat.uid !== uid || (sockStat.mode & 0o077) !== 0) {
-      return undefined
+    let connectTarget: string
+    if (isWindows) {
+      if (!isNamedPipePath(descriptor.socket) || descriptor.socket !== pipePath(descriptor.channelId)) {
+        return undefined
+      }
+      connectTarget = descriptor.socket
+    } else {
+      if (!isSocketName(descriptor.socket)) return undefined
+      const sockFile = join(runtimeDir, descriptor.socket)
+      const sockStat = lstatSync(sockFile)
+      if (sockStat.isSymbolicLink() || !sockStat.isSocket() || sockStat.uid !== uid || (sockStat.mode & 0o077) !== 0) {
+        return undefined
+      }
+      connectTarget = sockFile
     }
 
     const timeoutMs = options.timeoutMs ?? 2000
     const socket = await new Promise<ReturnType<typeof createConnection>>((resolve, reject) => {
-      const conn = createConnection(sockFile)
+      const conn = createConnection(connectTarget)
       const timer = setTimeout(() => {
         conn.destroy()
         reject(new Error('timeout'))

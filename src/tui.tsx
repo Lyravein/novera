@@ -1,6 +1,7 @@
 import { Plugin } from '@opencode/plugin/tui'
 import { createSignal } from 'solid-js'
 import type { LocalControlClient } from './control/client.js'
+import { formatDoctorSummary, getPlatformMatrix } from './diagnostics/platform.js'
 import { doctor, health, novera } from './rpc.js'
 import { isPrivateCommand } from './ui/commands.js'
 import { checkLocalControlsAvailable, runPrivateCommand, type PrivateCommand } from './ui/controls.js'
@@ -131,26 +132,22 @@ export default Plugin.define({
         const client = ctx.client.rpc(novera)
         if (command === 'doctor') {
           const result = doctor.parse(await client.doctorSummary({}, { location, signal }))
-          if (result.finding !== 'ok') {
-            message = `Novera: ${result.finding}; locked`
-            setStatus({
-              version: result.version,
-              server: result.server,
-              storage: result.storage,
-              controls: 'locked',
-              ready: true,
-            })
-          } else {
-            const localOk = result.controls === 'local-only' && await checkLocalControlsAvailable(ctx, signal)
-            message = `Novera: DB ready; ${localOk ? 'local-only' : 'locked'}`
-            setStatus({
-              version: result.version,
-              server: result.server,
-              storage: result.storage,
-              controls: localOk ? 'local-only' : 'locked',
-              ready: true,
-            })
+          let localOk = false
+          if (result.finding === 'ok' && result.controls === 'local-only') {
+            try {
+              localOk = await checkLocalControlsAvailable(ctx, signal)
+            } catch {
+              localOk = false
+            }
           }
+          message = formatDoctorSummary(result, { localClientAvailable: localOk })
+          setStatus({
+            version: result.version,
+            server: result.server,
+            storage: result.storage,
+            controls: result.finding === 'ok' && localOk ? 'local-only' : 'locked',
+            ready: true,
+          })
         } else {
           const result = health.parse(await client.status({}, { location, signal }))
           message = `Novera ${result.version}: server ${result.server}, storage ${result.storage}`
@@ -163,6 +160,10 @@ export default Plugin.define({
           }))
         }
       } catch {
+        if (command === 'doctor') {
+          const host = getPlatformMatrix()
+          message = `Novera: server unavailable; locked (rpc-unavailable) [${host.currentTarget}, ${host.supportLevel}]`
+        }
         setStatus({
           server: 'unavailable',
           storage: 'unavailable',

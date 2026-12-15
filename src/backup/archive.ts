@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { validateMemoryBody } from '../privacy/filter.js'
 import type { BackupStore, ExportedMemoryRecord, RestoreMode } from '../storage/backup-store.js'
+import { isSafeOwnerFileStat, syncDirectorySafe } from '../storage/fs-guard.js'
 import { MEMORY_KINDS, type MemoryKind } from '../storage/private-memory.js'
 import { MAX_ARCHIVE_BYTES, readZip, writeZip } from './zip.js'
 
@@ -91,17 +92,7 @@ function sha256Hex(data: Uint8Array): string {
   return createHash('sha256').update(data).digest('hex')
 }
 
-function syncPath(path: string): void {
-  const fd = openSync(path, 'r')
-  try {
-    fsyncSync(fd)
-  } finally {
-    closeSync(fd)
-  }
-}
-
 export function listBackups(backupsDir: string): BackupFileInfo[] {
-  const uid = process.getuid?.()
   let entries: string[]
   try {
     entries = readdirSync(backupsDir)
@@ -113,14 +104,7 @@ export function listBackups(backupsDir: string): BackupFileInfo[] {
     if (!ArchiveFilename.safeParse(name).success) continue
     try {
       const stat = lstatSync(join(backupsDir, name))
-      if (
-        stat.isSymbolicLink() ||
-        !stat.isFile() ||
-        (uid !== undefined && stat.uid !== uid) ||
-        stat.nlink !== 1 ||
-        (stat.mode & 0o077) !== 0 ||
-        stat.size > MAX_ARCHIVE_BYTES
-      ) {
+      if (!isSafeOwnerFileStat(stat) || stat.size > MAX_ARCHIVE_BYTES) {
         continue
       }
       items.push({ name, size: stat.size, mtimeMs: Math.trunc(stat.mtimeMs) })
@@ -137,18 +121,10 @@ export function readArchiveBytes(
   archiveName: string,
 ): { bytes: Buffer; sha256: string } | undefined {
   if (!ArchiveFilename.safeParse(archiveName).success) return undefined
-  const uid = process.getuid?.()
   const fullPath = join(backupsDir, archiveName)
   try {
     const stat = lstatSync(fullPath)
-    if (
-      stat.isSymbolicLink() ||
-      !stat.isFile() ||
-      (uid !== undefined && stat.uid !== uid) ||
-      stat.nlink !== 1 ||
-      (stat.mode & 0o077) !== 0 ||
-      stat.size > MAX_ARCHIVE_BYTES
-    ) {
+    if (!isSafeOwnerFileStat(stat) || stat.size > MAX_ARCHIVE_BYTES) {
       return undefined
     }
     const bytes = readFileSync(fullPath)
@@ -255,7 +231,7 @@ export function exportScopeToZip(
   }
   try {
     renameSync(temp, target)
-    syncPath(dir)
+    syncDirectorySafe(dir)
   } finally {
     rmSync(temp, { force: true })
   }

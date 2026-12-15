@@ -4,7 +4,6 @@ import {
   existsSync,
   fsyncSync,
   lstatSync,
-  mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
@@ -13,15 +12,12 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { ensureOwnerDirectory, isSafeOwnerFileStat } from '../storage/fs-guard.js'
 import { isValidScope } from '../storage/scope.js'
 import { fingerprintContent, SKILL_ID_RE } from './validator.js'
 
 function ensureOwnerDir(dir: string): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const stat = lstatSync(dir)
-  if (stat.isSymbolicLink() || !stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0) {
-    throw new Error('Unsafe skill directory')
-  }
+  ensureOwnerDirectory(dir, 'Unsafe skill directory')
 }
 
 function writeAtomicPrivate(targetFile: string, content: string): void {
@@ -133,7 +129,7 @@ export function reconcilePublishedSkills(
     if (existsSync(file)) {
       try {
         const stat = lstatSync(file)
-        if (stat.isFile() && !stat.isSymbolicLink() && (stat.mode & 0o077) === 0) {
+        if (isSafeOwnerFileStat(stat)) {
           matches = fingerprintContent(readFileSync(file, 'utf8')) === active.contentHash
         }
       } catch {

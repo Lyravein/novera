@@ -11,7 +11,7 @@ export const ControlDescriptor = z.strictObject({
   pid: z.number().int().positive(),
   hostname: z.string().min(1).max(255),
   channelId: z.string().regex(/^[0-9a-f]{16}$/),
-  socket: z.string().regex(/^n-[0-9a-f]{16}\.sock$/),
+  socket: z.string().regex(/^(?:n-[0-9a-f]{16}\.sock|\\\\\.\\pipe\\novera-[0-9a-f]{16})$/),
   directory: z.string().min(1),
   token: z.string().regex(/^[0-9a-f]{64}$/),
 })

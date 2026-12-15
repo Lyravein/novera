@@ -12,7 +12,9 @@
     "src/rpc.ts",
     "src/ui/commands.ts",
     "src/control/protocol.ts",
-    "src/control/paths.ts"
+    "src/control/paths.ts",
+    "src/diagnostics/platform.ts",
+    "src/storage/fs-guard.ts"
   ],
   "exclude": ["src/ui/opentui-jsx.d.ts"]
 }

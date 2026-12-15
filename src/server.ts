@@ -9,6 +9,7 @@ import type { CatalogModelInfo } from './inference/selector.js'
 import { createReflectionWorker } from './learning/reflection.js'
 import { createIdleLearningScheduler, type IdleLearningScheduler } from './learning/scheduler.js'
 import { logDiagnostic } from './diagnostics/logger.js'
+import { getPlatformMatrix, type DoctorControlsReason } from './diagnostics/platform.js'
 import { createApprovalService } from './privacy/approvals.js'
 import { doctor, novera } from './rpc.js'
 import { openStorage } from './storage/index.js'
@@ -28,7 +29,14 @@ export default Plugin.define({
       logDiagnostic('storage', storage.finding)
     }
 
+    const platformInfo = getPlatformMatrix()
     let controls: 'locked' | 'local-only' = 'locked'
+    let controlsReason: DoctorControlsReason =
+      storage.finding !== 'ok'
+        ? 'storage-unavailable'
+        : !ctx.location?.directory
+          ? 'no-project-directory'
+          : 'scope-unavailable'
     let controlServer: { close(): Promise<void> } | undefined
     let lifecycle: { dispose(): Promise<void>; activeExecutionCount(): number } | undefined
     let idleScheduler: IdleLearningScheduler | undefined
@@ -181,10 +189,12 @@ export default Plugin.define({
             refreshManualSkills: skillAdapter?.refreshManualSkills,
           })
           controls = 'local-only'
+          controlsReason = 'ok'
         } catch (error) {
           logDiagnostic('control', 'start_failed', error)
           controlServer = undefined
           controls = 'locked'
+          controlsReason = platformInfo.localIpcSupported ? 'ipc-start-failed' : 'unsupported-platform'
         }
       }
     }
@@ -209,7 +219,16 @@ export default Plugin.define({
     try {
       const registration = await ctx.rpc.register(novera, {
         async status() { return status },
-        async doctorSummary() { return { ...status, finding, controls } },
+        async doctorSummary() {
+          return {
+            ...status,
+            finding,
+            controls,
+            platform: platformInfo.currentTarget,
+            supportLevel: platformInfo.supportLevel,
+            controlsReason,
+          }
+        },
       })
       return async () => {
         try {

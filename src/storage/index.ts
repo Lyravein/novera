@@ -1,7 +1,13 @@
-import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, rmSync } from 'node:fs'
+import { closeSync, fsyncSync, lstatSync, openSync, renameSync, rmSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { createBackupStore } from './backup-store.js'
 import { createContinuityStore } from './continuity-store.js'
+import {
+  ensureOwnerDirectory,
+  isSafeOwnerFileStat,
+  resolveDataDir,
+  syncDirectorySafe,
+} from './fs-guard.js'
 import { createGrantStore } from './grants.js'
 import { createLearningStore } from './learning-store.js'
 import { scopedMemory } from './memory.js'
@@ -19,7 +25,7 @@ import {
 import { resolveProjectScope, type ScopeLocationInput } from './scope.js'
 import { listRelinkCandidates, relinkProjectScope } from './project-relink.js'
 import { createSkillStore } from './skill-store.js'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { Database } from 'bun:sqlite'
 
 type Connection = Database
@@ -27,14 +33,8 @@ type Finding = 'ok' | 'driver unavailable' | 'path unavailable' | 'database unav
   'newer schema' | 'invalid schema' | 'FTS5 unavailable' | 'WAL unavailable'
 
 function databasePath() {
-  const { XDG_DATA_HOME, HOME } = process.env
-  const base = XDG_DATA_HOME && isAbsolute(XDG_DATA_HOME) ? XDG_DATA_HOME :
-    HOME && isAbsolute(HOME) ? join(HOME, '.local/share') : undefined
-  if (!base || process.platform !== 'linux') throw new Error('Unsupported data directory')
-  const directory = join(base, 'novera')
-  mkdirSync(directory, { recursive: true, mode: 0o700 })
-  const dir = lstatSync(directory)
-  if (!dir.isDirectory() || dir.uid !== process.getuid?.() || (dir.mode & 0o077)) throw new Error('Unsafe directory')
+  const directory = resolveDataDir()
+  const dir = ensureOwnerDirectory(directory, 'Unsafe directory')
   const file = join(directory, 'novera.db')
   try {
     closeSync(openSync(file, 'wx', 0o600))
@@ -44,7 +44,7 @@ function databasePath() {
   for (const suffix of ['', '-wal', '-shm', '-journal']) {
     const stat = lstatSync(file + suffix, { throwIfNoEntry: false })
     if (!stat && suffix) continue
-    if (!stat?.isFile() || stat.uid !== dir.uid || stat.nlink !== 1 || (stat.mode & 0o077)) {
+    if (!stat || !isSafeOwnerFileStat(stat, { uid: dir.uid })) {
       throw new Error('Unsafe file')
     }
   }
@@ -98,21 +98,13 @@ function sync(path: string) {
 
 function backupsDirectory(dbFile: string): string {
   const dir = join(dirname(dbFile), 'backups')
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const stat = lstatSync(dir)
-  if (stat.isSymbolicLink() || !stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0) {
-    throw new Error('Unsafe backups directory')
-  }
+  ensureOwnerDirectory(dir, 'Unsafe backups directory')
   return dir
 }
 
 function skillsRootDir(dbFile: string): string {
   const dir = join(dirname(dbFile), 'skills')
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const stat = lstatSync(dir)
-  if (stat.isSymbolicLink() || !stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0) {
-    throw new Error('Unsafe skills directory')
-  }
+  ensureOwnerDirectory(dir, 'Unsafe skills directory')
   return dir
 }
 
@@ -131,7 +123,7 @@ function createSnapshot(Driver: typeof Database, file: string, label: string, ex
     } finally { copy.close() }
     sync(temp)
     renameSync(temp, target)
-    sync(dirname(file))
+    syncDirectorySafe(dirname(file))
     return basename(target)
   } finally { rmSync(temp, { force: true }) }
 }

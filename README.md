@@ -108,10 +108,12 @@ Measured on CachyOS x64 Linux with OpenCode 2.5.1 (`npm test` and `npm run eval`
    ```
 
 2. Launch `opencode` in any project directory and try:
-   - `/novera doctor` to verify server and SQLite readiness (`local-only`)
+   - `/novera doctor` to verify server, SQLite, and local control readiness (reports `Novera: DB ready; local-only [target, support]` when healthy, or the exact degraded/locked subsystem and reason without leaking local paths)
    - `/novera remember` to save an explicit memory via preview and confirmation
    - `/novera memory` to search stored project/global memories
    - `/novera stats` to inspect retrieval latency, token estimates, and 7-day trends
+
+   On first run, Novera creates its local SQLite database and runs schema migrations automatically (`$XDG_DATA_HOME/novera` or `~/.local/share/novera` on Linux; `%LOCALAPPDATA%\novera`, falling back to `%APPDATA%\novera` then `%USERPROFILE%\novera`, on Windows). Outbound disclosure to remote models starts denied by default (`local-only` controls).
 
 ### Development Install (Local Clone, No Auto-Updates)
 
@@ -137,7 +139,7 @@ For local development from source (bare package names, exact pins, and `file://`
    ```
 
 > [!NOTE]
-> Outbound disclosure to remote models is denied by default until explicitly granted via `/novera grants` or `/novera settings`. Novera stores its database separately under `$XDG_DATA_HOME/novera` (or `~/.local/share/novera`), so removing the plugin entry from `opencode.json` preserves your local data.
+> Outbound disclosure to remote models is denied by default until explicitly granted via `/novera grants` or `/novera settings`. Novera stores its database separately under `$XDG_DATA_HOME/novera` (or `~/.local/share/novera`) on Linux and `%LOCALAPPDATA%\novera` (fallback `%APPDATA%\novera`, then `%USERPROFILE%\novera`) on Windows, so removing the plugin entry from `opencode.json` preserves your local data.
 
 ## TUI Commands
 
@@ -157,9 +159,10 @@ For local development from source (bare package names, exact pins, and `file://`
 | Target | Status | Notes |
 |---|---|---|
 | `linux-x64` | **Verified** | Tested on CachyOS x64 with OpenCode 2.5.1 (`npm test`, `npm run eval`) |
-| `linux-arm64` | Unverified / Locked | Private controls remain locked until verified on target hardware |
-| `darwin` (macOS) | Unverified / Locked | Private controls remain locked until verified on macOS |
-| `win32` / `wsl2` | Unverified / Locked | Private controls remain locked until verified on Windows / WSL2 |
+| `linux-arm64` | Unverified | Designed via POSIX/Unix IPC; host matrix verification pending |
+| `win32-x64` | Unverified | `LOCALAPPDATA` storage and named-pipe token IPC implemented; pending end-to-end Windows tester verification (CI runs `windows-latest` build, Node tests, and `bun:sqlite` smoke test) |
+| `darwin` (macOS) | Unverified / Locked | Local IPC adapter and SQLite verification pending on macOS |
+| `wsl2` | Locked | Cross-boundary IPC and path checks pending validation |
 | Remote / Paired Clients | Locked | Host-mediated remote approval is not available in OpenCode 2.5.1 (`controls: 'locked'`) |
 
 ## Development

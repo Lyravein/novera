@@ -1,10 +1,11 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { chmodSync, closeSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
-import { hostname } from 'node:os'
+import { hostname, userInfo } from 'node:os'
 import { StringDecoder } from 'node:string_decoder'
 import type { ApprovalService, TrustedViewer } from '../privacy/approvals.js'
-import { controlRuntimeDir, descriptorPath, pruneStaleDescriptors, socketPath } from './paths.js'
+import { isSafeOwnerDirStat } from '../storage/fs-guard.js'
+import { controlEndpoint, controlRuntimeDir, descriptorPath, pruneStaleDescriptors } from './paths.js'
 import { ControlRequest, MAX_CONTROL_LINE_BYTES, type ControlResponse } from './protocol.js'
 
 export async function startLocalControlServer(deps: {
@@ -26,12 +27,21 @@ export async function startLocalControlServer(deps: {
   const channelId = randomBytes(8).toString('hex')
   const token = randomBytes(32).toString('hex')
   const tokenBuf = Buffer.from(token, 'utf8')
-  const sockFile = socketPath(runtimeDir, channelId)
+  const { endpoint, descriptorSocket, isNamedPipe } = controlEndpoint(runtimeDir, channelId)
   const descFile = descriptorPath(runtimeDir, process.pid, deps.directory)
-  const viewerId = `local-uid-${process.getuid?.() ?? 'unknown'}`
+  let viewerId = `local-uid-${process.getuid?.() ?? 'unknown'}`
+  if (process.platform === 'win32') {
+    try {
+      viewerId = `local-win32-${userInfo().username || 'user'}`
+    } catch {
+      viewerId = 'local-win32-user'
+    }
+  }
   const sockets = new Set<Socket>()
 
-  rmSync(sockFile, { force: true })
+  if (!isNamedPipe) {
+    rmSync(endpoint, { force: true })
+  }
 
   function send(socket: Socket, response: ControlResponse): void {
     if (socket.destroyed) return
@@ -207,27 +217,24 @@ export async function startLocalControlServer(deps: {
   })
 
   const runtimeStat = lstatSync(runtimeDir)
-  if (
-    runtimeStat.isSymbolicLink() ||
-    !runtimeStat.isDirectory() ||
-    runtimeStat.uid !== process.getuid?.() ||
-    (runtimeStat.mode & 0o077) !== 0
-  ) {
+  if (!isSafeOwnerDirStat(runtimeStat)) {
     throw new Error('Unsafe control runtime directory')
   }
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
-    server.listen(sockFile, () => {
+    const onListen = () => {
       server.removeListener('error', reject)
       try {
-        chmodSync(sockFile, 0o600)
+        if (!isNamedPipe) {
+          chmodSync(endpoint, 0o600)
+        }
         const payload = JSON.stringify({
           protocol: 1,
           pid: process.pid,
           hostname: hostname(),
           channelId,
-          socket: `n-${channelId}.sock`,
+          socket: descriptorSocket,
           directory: deps.directory,
           token,
         })
@@ -241,14 +248,19 @@ export async function startLocalControlServer(deps: {
         renameSync(tmp, descFile)
         resolve()
       } catch (error) {
-        rmSync(sockFile, { force: true })
+        if (!isNamedPipe) rmSync(endpoint, { force: true })
         reject(error)
       }
-    })
+    }
+    if (isNamedPipe) {
+      server.listen({ path: endpoint, readableAll: false, writableAll: false }, onListen)
+    } else {
+      server.listen(endpoint, onListen)
+    }
   }).catch((error) => {
     for (const sock of sockets) sock.destroy()
     server.close()
-    rmSync(sockFile, { force: true })
+    if (!isNamedPipe) rmSync(endpoint, { force: true })
     throw error
   })
 
@@ -257,7 +269,7 @@ export async function startLocalControlServer(deps: {
       deps.approvals.dispose()
       for (const sock of sockets) sock.destroy()
       await new Promise<void>((resolve) => server.close(() => resolve()))
-      rmSync(sockFile, { force: true })
+      if (!isNamedPipe) rmSync(endpoint, { force: true })
       try {
         const current = JSON.parse(readFileSync(descFile, 'utf8')) as { channelId?: string }
         if (current.channelId === channelId) {

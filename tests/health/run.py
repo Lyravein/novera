@@ -120,7 +120,17 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
             server = launch(log)
             with ThreadPoolExecutor(2) as pool:
                 reports = list(pool.map(doctor, [project, other]))
-            expected = dict(protocol=1, version=version, server='ready', storage='ready', finding='ok', controls='local-only')
+            expected = dict(
+                protocol=1,
+                version=version,
+                server='ready',
+                storage='ready',
+                finding='ok',
+                controls='local-only',
+                platform='linux-x64',
+                supportLevel='verified',
+                controlsReason='ok',
+            )
             assert reports == [expected, expected], reports
             assert db.parent.stat().st_mode & 0o777 == 0o700
             assert db.stat().st_mode & 0o777 == 0o600

@@ -5,6 +5,7 @@ const MAX_CONTROL_RESPONSE_BYTES = 2 * 1024 * 1024
 const HEX64_RE = /^[0-9a-f]{64}$/
 const HEX16_RE = /^[0-9a-f]{16}$/
 const SOCK_NAME_RE = /^n-[0-9a-f]{16}\.sock$/
+const NAMED_PIPE_RE = /^\\\\\.\\pipe\\novera-[0-9a-f]{16}$/
 const VALID_ERROR_CODES = new Set(['unavailable', 'invalid', 'rejected', 'stale'])
 
 type ParsedDescriptor = {
@@ -44,7 +45,7 @@ function parseDescriptor(raw: unknown): ParsedDescriptor | undefined {
     typeof obj.channelId !== 'string' ||
     !HEX16_RE.test(obj.channelId) ||
     typeof obj.socket !== 'string' ||
-    !SOCK_NAME_RE.test(obj.socket) ||
+    (!SOCK_NAME_RE.test(obj.socket) && !NAMED_PIPE_RE.test(obj.socket)) ||
     typeof obj.directory !== 'string' ||
     obj.directory.length < 1 ||
     typeof obj.token !== 'string' ||
@@ -80,11 +81,13 @@ async function resolveVerifiedSocket(
   signal: AbortSignal,
 ): Promise<{ sockFile: string; token: string; canonicalDir: string } | { reason: string }> {
   if (!endpoint.sameMachine) return { reason: 'remote-or-non-sidecar' }
-  if (process.platform !== 'linux' || typeof process.getuid !== 'function') return { reason: 'unsupported-platform' }
+  const isWindows = process.platform === 'win32'
+  if (process.platform !== 'linux' && !isWindows) return { reason: 'unsupported-platform' }
+  if (!isWindows && typeof process.getuid !== 'function') return { reason: 'unsupported-platform' }
   if (!isLoopbackUrl(endpoint.url)) return { reason: 'non-loopback-url' }
   if (!directory) return { reason: 'missing-directory' }
 
-  const uid = process.getuid()
+  const uid = !isWindows ? process.getuid!() : undefined
   const infoSignal = AbortSignal.any([signal, AbortSignal.timeout(2000)])
   let baseUrl = endpoint.url
   while (baseUrl.endsWith('/')) baseUrl = baseUrl.slice(0, -1)
@@ -114,29 +117,61 @@ async function resolveVerifiedSocket(
   }
 
   try {
-    const procStat = fs.lstatSync(`/proc/${info.pid}`)
-    if (procStat.uid !== uid) return { reason: 'pid-uid-mismatch' }
+    if (isWindows) {
+      try {
+        process.kill(info.pid, 0)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ESRCH') return { reason: 'pid-not-running' }
+      }
+    } else {
+      const procStat = fs.lstatSync(`/proc/${info.pid}`)
+      if (procStat.uid !== uid) return { reason: 'pid-uid-mismatch' }
+    }
 
     const canonicalDir = fs.realpathSync(directory)
-    const runtimeBase = process.env.XDG_RUNTIME_DIR?.trim()
-    const dataBase = process.env.XDG_DATA_HOME?.trim()
-    const homeBase = process.env.HOME?.trim() || os.homedir()
-    const runtimeDir = runtimeBase
-      ? (path.isAbsolute(runtimeBase) ? path.join(runtimeBase, 'novera') : undefined)
-      : dataBase
-        ? (path.isAbsolute(dataBase) ? path.join(dataBase, 'novera', 'run') : undefined)
-        : (homeBase && path.isAbsolute(homeBase) ? path.join(homeBase, '.local', 'share', 'novera', 'run') : undefined)
+    let runtimeDir: string | undefined
+    if (isWindows) {
+      const localApp = process.env.LOCALAPPDATA?.trim()
+      const appData = process.env.APPDATA?.trim()
+      const userProfile = process.env.USERPROFILE?.trim()
+      const base = localApp && path.isAbsolute(localApp)
+        ? localApp
+        : appData && path.isAbsolute(appData)
+          ? appData
+          : userProfile && path.isAbsolute(userProfile)
+            ? userProfile
+            : undefined
+      runtimeDir = base ? path.join(base, 'novera', 'run') : undefined
+    } else {
+      const runtimeBase = process.env.XDG_RUNTIME_DIR?.trim()
+      const dataBase = process.env.XDG_DATA_HOME?.trim()
+      const homeBase = process.env.HOME?.trim() || os.homedir()
+      runtimeDir = runtimeBase
+        ? (path.isAbsolute(runtimeBase) ? path.join(runtimeBase, 'novera') : undefined)
+        : dataBase
+          ? (path.isAbsolute(dataBase) ? path.join(dataBase, 'novera', 'run') : undefined)
+          : (homeBase && path.isAbsolute(homeBase) ? path.join(homeBase, '.local', 'share', 'novera', 'run') : undefined)
+    }
     if (!runtimeDir) return { reason: 'runtime-dir-invalid' }
 
     const runtimeStat = fs.lstatSync(runtimeDir)
-    if (runtimeStat.isSymbolicLink() || !runtimeStat.isDirectory() || runtimeStat.uid !== uid || (runtimeStat.mode & 0o077) !== 0) {
+    if (
+      runtimeStat.isSymbolicLink() ||
+      !runtimeStat.isDirectory() ||
+      (!isWindows && (runtimeStat.uid !== uid || (runtimeStat.mode & 0o077) !== 0))
+    ) {
       return { reason: 'runtime-dir-perm-error' }
     }
 
     const hash = crypto.createHash('sha256').update(canonicalDir).digest('hex').slice(0, 16)
     const descFile = path.join(runtimeDir, `${info.pid}-${hash}.json`)
     const descStat = fs.lstatSync(descFile)
-    if (descStat.isSymbolicLink() || !descStat.isFile() || descStat.uid !== uid || descStat.nlink !== 1 || (descStat.mode & 0o077) !== 0) {
+    if (
+      descStat.isSymbolicLink() ||
+      !descStat.isFile() ||
+      descStat.nlink !== 1 ||
+      (!isWindows && (descStat.uid !== uid || (descStat.mode & 0o077) !== 0))
+    ) {
       return { reason: 'descriptor-perm-error' }
     }
 
@@ -146,6 +181,15 @@ async function resolveVerifiedSocket(
       return { reason: 'descriptor-mismatch' }
     }
 
+    if (isWindows) {
+      const expectedPipe = `\\\\.\\pipe\\novera-${descriptor.channelId}`
+      if (!NAMED_PIPE_RE.test(descriptor.socket) || descriptor.socket !== expectedPipe) {
+        return { reason: 'socket-perm-error' }
+      }
+      return { sockFile: descriptor.socket, token: descriptor.token, canonicalDir }
+    }
+
+    if (!SOCK_NAME_RE.test(descriptor.socket)) return { reason: 'socket-perm-error' }
     const sockFile = path.join(runtimeDir, descriptor.socket)
     const sockStat = fs.lstatSync(sockFile)
     if (sockStat.isSymbolicLink() || !sockStat.isSocket() || sockStat.uid !== uid || (sockStat.mode & 0o077) !== 0) {

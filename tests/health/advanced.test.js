@@ -106,8 +106,8 @@ test('platform matrix and sanitized Doctor report omit memory bodies and absolut
   assert.equal(matrix.supportLevel, 'verified')
 
   const winMatrix = getPlatformMatrix('win32', 'x64')
-  assert.equal(winMatrix.supportLevel, 'locked')
-  assert.equal(winMatrix.localIpcSupported, false)
+  assert.equal(winMatrix.supportLevel, 'unverified')
+  assert.equal(winMatrix.localIpcSupported, true)
 
   const stats = buildDashboardStats({
     scope: '11111111-1111-4111-8111-111111111111',

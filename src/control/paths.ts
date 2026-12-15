@@ -1,29 +1,27 @@
 import { createHash } from 'node:crypto'
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { readdirSync, readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import {
+  ensureOwnerDirectory,
+  isSupportedDataPlatform,
+  resolveControlRuntimeDirPath,
+} from '../storage/fs-guard.js'
 
 const DESCRIPTOR_NAME_RE = /^(\d+)-[0-9a-f]{16}\.json$/
+const CHANNEL_ID_RE = /^[0-9a-f]{16}$/
 const SOCKET_NAME_RE = /^n-[0-9a-f]{16}\.sock$/
+const NAMED_PIPE_RE = /^\\\\\.\\pipe\\novera-[0-9a-f]{16}$/
 
 export function controlRuntimeDir(): string {
-  if (process.platform !== 'linux' || typeof process.getuid !== 'function') {
+  if (!isSupportedDataPlatform(process.platform)) {
     throw new Error('Unsupported platform for local control IPC')
   }
-  const { XDG_RUNTIME_DIR, XDG_DATA_HOME, HOME } = process.env
-  const dir = XDG_RUNTIME_DIR && isAbsolute(XDG_RUNTIME_DIR)
-    ? join(XDG_RUNTIME_DIR, 'novera')
-    : XDG_DATA_HOME && isAbsolute(XDG_DATA_HOME)
-      ? join(XDG_DATA_HOME, 'novera', 'run')
-      : HOME && isAbsolute(HOME)
-        ? join(HOME, '.local', 'share', 'novera', 'run')
-        : undefined
-  if (!dir) throw new Error('Missing runtime directory')
-
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const stat = lstatSync(dir)
-  if (stat.isSymbolicLink() || !stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0) {
-    throw new Error('Unsafe control runtime directory')
+  if (process.platform === 'linux' && typeof process.getuid !== 'function') {
+    throw new Error('Unsupported platform for local control IPC')
   }
+  const dir = resolveControlRuntimeDirPath()
+  if (!dir) throw new Error('Missing runtime directory')
+  ensureOwnerDirectory(dir, 'Unsafe control runtime directory')
   return dir
 }
 
@@ -33,7 +31,7 @@ export function descriptorPath(runtimeDir: string, pid: number, canonicalDirecto
 }
 
 export function socketPath(runtimeDir: string, channelId: string): string {
-  if (!/^[0-9a-f]{16}$/.test(channelId)) throw new Error('Invalid channel ID')
+  if (!CHANNEL_ID_RE.test(channelId)) throw new Error('Invalid channel ID')
   const file = join(runtimeDir, `n-${channelId}.sock`)
   if (Buffer.byteLength(file) >= 100) {
     throw new Error('Control socket path exceeds AF_UNIX limit')
@@ -41,11 +39,36 @@ export function socketPath(runtimeDir: string, channelId: string): string {
   return file
 }
 
+export function pipePath(channelId: string): string {
+  if (!CHANNEL_ID_RE.test(channelId)) throw new Error('Invalid channel ID')
+  return `\\\\.\\pipe\\novera-${channelId}`
+}
+
+export function controlEndpoint(
+  runtimeDir: string,
+  channelId: string,
+  platform: string = process.platform,
+): { endpoint: string; descriptorSocket: string; isNamedPipe: boolean } {
+  if (platform === 'win32') {
+    const pipe = pipePath(channelId)
+    return { endpoint: pipe, descriptorSocket: pipe, isNamedPipe: true }
+  }
+  return {
+    endpoint: socketPath(runtimeDir, channelId),
+    descriptorSocket: `n-${channelId}.sock`,
+    isNamedPipe: false,
+  }
+}
+
 export function isSocketName(name: unknown): name is string {
   return typeof name === 'string' && SOCKET_NAME_RE.test(name)
 }
 
-function isProcessAlive(pid: number): boolean {
+export function isNamedPipePath(name: unknown): name is string {
+  return typeof name === 'string' && NAMED_PIPE_RE.test(name)
+}
+
+export function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0)
     return true

@@ -16,15 +16,31 @@ export type PlatformMatrix = {
   matrix: PlatformSupportEntry[]
 }
 
+export type DoctorControlsReason =
+  | 'ok'
+  | 'storage-unavailable'
+  | 'no-project-directory'
+  | 'scope-unavailable'
+  | 'unsupported-platform'
+  | 'ipc-start-failed'
+
+export type DoctorSummaryInput = {
+  finding: string
+  controls: 'locked' | 'local-only'
+  platform?: string
+  supportLevel?: PlatformSupportLevel
+  controlsReason?: DoctorControlsReason
+}
+
 export function getPlatformMatrix(
-  platform: string = process.platform,
-  arch: string = process.arch,
+  platform: string = typeof process !== 'undefined' ? process.platform : 'unknown',
+  arch: string = typeof process !== 'undefined' ? process.arch : 'unknown',
 ): PlatformMatrix {
   const currentTarget = `${platform}-${arch}`
   const isLinuxX64 = platform === 'linux' && arch === 'x64'
   const supportLevel: PlatformSupportLevel = isLinuxX64
     ? 'verified'
-    : platform === 'linux'
+    : platform === 'linux' || platform === 'win32'
       ? 'unverified'
       : 'locked'
 
@@ -33,15 +49,46 @@ export function getPlatformMatrix(
     arch,
     currentTarget,
     supportLevel,
-    localIpcSupported: platform === 'linux',
+    localIpcSupported: platform === 'linux' || platform === 'win32',
     sqliteDriver: 'bun:sqlite',
     matrix: [
       { target: 'linux-x64', support: 'verified', notes: 'CachyOS x64 + OpenCode 2.5.1 + bun:sqlite + 0700/0600 Unix IPC' },
       { target: 'linux-arm64', support: 'unverified', notes: 'Designed via POSIX/Unix IPC; host matrix verification pending' },
       { target: 'darwin-arm64', support: 'unverified', notes: 'Local IPC adapter and SQLite verification pending' },
       { target: 'darwin-x64', support: 'unverified', notes: 'Local IPC adapter and SQLite verification pending' },
-      { target: 'win32-x64', support: 'locked', notes: 'Owner-only local IPC adapter not yet implemented on Windows' },
+      { target: 'win32-x64', support: 'unverified', notes: 'Windows LOCALAPPDATA storage and named-pipe token IPC implemented; host verification pending' },
       { target: 'wsl2', support: 'locked', notes: 'Cross-boundary IPC and path checks pending validation' },
     ],
   }
+}
+
+/**
+ * Format a concise, privacy-safe doctor status line that remains useful even when
+ * local control IPC is unavailable or locked. Never includes filesystem paths.
+ */
+export function formatDoctorSummary(
+  result: DoctorSummaryInput,
+  options: { localClientAvailable?: boolean; clientReason?: string } = {},
+): string {
+  const fallbackPlatform = getPlatformMatrix()
+  const target = result.platform ?? fallbackPlatform.currentTarget
+  const support = result.supportLevel ?? fallbackPlatform.supportLevel
+  const tag = `[${target}, ${support}]`
+
+  if (result.finding !== 'ok') {
+    const reason = result.controlsReason && result.controlsReason !== 'ok'
+      ? result.controlsReason
+      : 'storage-unavailable'
+    return `Novera: ${result.finding}; locked (${reason}) ${tag}`
+  }
+
+  const localOk = result.controls === 'local-only' && options.localClientAvailable !== false
+  if (localOk) {
+    return `Novera: DB ready; local-only ${tag}`
+  }
+
+  const reason = result.controls !== 'local-only'
+    ? (result.controlsReason && result.controlsReason !== 'ok' ? result.controlsReason : 'server-ipc-locked')
+    : (options.clientReason ?? 'client-ipc-unavailable')
+  return `Novera: DB ready; locked (${reason}) ${tag}`
 }

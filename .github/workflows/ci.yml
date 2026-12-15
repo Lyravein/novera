@@ -68,3 +68,30 @@ jobs:
             echo "$oversized"
             exit 1
           fi
+
+  verify-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build TypeScript and Desktop GUI bundle
+        run: npm run build
+
+      - name: Run Node unit and evaluation tests (including Windows named-pipe IPC)
+        run: node --test tests/health/*.test.js tests/evaluation/*.test.js
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Run bun:sqlite openStorage smoke test
+        run: bun tests/health/storage-bun.smoke.mjs

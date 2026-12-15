@@ -1,4 +1,5 @@
 import type { Context } from '@opencode/plugin/gui'
+import { formatDoctorSummary } from '../diagnostics/platform.js'
 import { doctor, health, novera } from '../rpc.js'
 import { isPrivateCommand, NOVERA_COMMANDS, type NoveraCommandName } from '../ui/commands.js'
 import {
@@ -45,14 +46,27 @@ async function runHealthDesktop(ctx: Context, command: '' | 'status' | 'doctor')
     if (command === 'doctor') {
       const result = doctor.parse(await rpcClient.doctorSummary({}, { location, signal: ctx.signal }))
       if (result.finding !== 'ok') {
-        ctx.toast.show({ title: `Novera: ${result.finding}; locked`, variant: 'error' })
+        ctx.toast.show({
+          title: formatDoctorSummary(result, { localClientAvailable: false }),
+          variant: 'error',
+        })
         return
       }
-      const probe = target ? await probeControl(ctx, target) : { available: false, reason: 'no-session' }
+      let probe: { available: boolean; reason: string } = { available: false, reason: 'no-session' }
+      if (target) {
+        try {
+          probe = await probeControl(ctx, target)
+        } catch {
+          probe = { available: false, reason: 'client-ipc-unavailable' }
+        }
+      }
       const localOk = result.controls === 'local-only' && probe.available
       ctx.toast.show({
-        title: `Novera: DB ready; ${localOk ? 'local-only' : 'locked'}`,
-        variant: 'success',
+        title: formatDoctorSummary(result, {
+          localClientAvailable: localOk,
+          clientReason: probe.reason,
+        }),
+        variant: localOk ? 'success' : 'error',
       })
       return
     }

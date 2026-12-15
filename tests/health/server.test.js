@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import server from '@lyravein/novera'
 import { doctor, health, novera } from '@lyravein/novera/rpc'
+import { getPlatformMatrix } from '../../dist/diagnostics/platform.js'
 import { logDiagnostic } from '../../dist/diagnostics/logger.js'
 import manifest from '../../package.json' with { type: 'json' }
 
@@ -22,10 +23,14 @@ test('only coarse health is shared and each location releases its own registrati
   await closeA()
   const reloadA = await start('A')
   const result = await active.get('B').status({})
+  const host = getPlatformMatrix()
   assert.deepEqual(await active.get('B').doctorSummary({}), {
     ...result,
     finding: 'driver unavailable',
     controls: 'locked',
+    platform: host.currentTarget,
+    supportLevel: host.supportLevel,
+    controlsReason: 'storage-unavailable',
   })
   assert.deepEqual(health.parse(result), {
     protocol: 1, version: manifest.version, server: 'ready', storage: 'unavailable',
@@ -38,7 +43,16 @@ test('only coarse health is shared and each location releases its own registrati
 })
 
 test('doctor schema accepts subsystem failures and logDiagnostic omits sensitive messages', () => {
-  const base = { protocol: 1, version: manifest.version, server: 'ready', storage: 'ready', controls: 'locked' }
+  const base = {
+    protocol: 1,
+    version: manifest.version,
+    server: 'ready',
+    storage: 'ready',
+    controls: 'locked',
+    platform: 'linux-x64',
+    supportLevel: 'verified',
+    controlsReason: 'ipc-start-failed',
+  }
   assert.equal(doctor.safeParse({ ...base, finding: 'lifecycle unavailable' }).success, true)
   assert.equal(doctor.safeParse({ ...base, finding: 'skills unavailable' }).success, true)
 

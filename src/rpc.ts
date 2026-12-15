@@ -13,6 +13,16 @@ export const doctor = health.extend({
     'newer schema', 'invalid schema', 'FTS5 unavailable', 'WAL unavailable',
     'lifecycle unavailable', 'skills unavailable']),
   controls: z.enum(['locked', 'local-only']),
+  platform: z.string().min(1).max(64),
+  supportLevel: z.enum(['verified', 'unverified', 'locked']),
+  controlsReason: z.enum([
+    'ok',
+    'storage-unavailable',
+    'no-project-directory',
+    'scope-unavailable',
+    'unsupported-platform',
+    'ipc-start-failed',
+  ]),
 })
 
 export const novera = Rpc.define({
