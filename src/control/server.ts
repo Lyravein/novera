@@ -4,6 +4,7 @@ import { createServer, type Socket } from 'node:net'
 import { hostname, userInfo } from 'node:os'
 import { StringDecoder } from 'node:string_decoder'
 import type { ApprovalService, TrustedViewer } from '../privacy/approvals.js'
+import { logDiagnostic } from '../diagnostics/logger.js'
 import { isSafeOwnerDirStat } from '../storage/fs-guard.js'
 import { controlEndpoint, controlRuntimeDir, descriptorPath, pruneStaleDescriptors } from './paths.js'
 import { ControlRequest, MAX_CONTROL_LINE_BYTES, type ControlResponse } from './protocol.js'
@@ -135,7 +136,9 @@ export async function startLocalControlServer(deps: {
         send(socket, res.ok ? { id: req.id, ok: true, data: res.data } : { id: req.id, ok: false, code: res.code })
       }
       if (deps.refreshManualSkills) {
-        deps.refreshManualSkills().catch(() => {}).finally(sendReadSkills)
+        deps.refreshManualSkills()
+          .catch((err) => logDiagnostic('skills', 'refresh_failed', err))
+          .finally(sendReadSkills)
       } else {
         sendReadSkills()
       }
@@ -157,7 +160,9 @@ export async function startLocalControlServer(deps: {
         send(socket, res.ok ? { id: req.id, ok: true, data: res.data } : { id: req.id, ok: false, code: res.code })
       }
       if (req.payload.type.startsWith('skill.') && deps.refreshManualSkills) {
-        deps.refreshManualSkills().catch(() => {}).finally(sendPreview)
+        deps.refreshManualSkills()
+          .catch((err) => logDiagnostic('skills', 'refresh_failed', err))
+          .finally(sendPreview)
       } else {
         sendPreview()
       }
@@ -167,7 +172,7 @@ export async function startLocalControlServer(deps: {
       const res = deps.approvals.commit(viewer, deps.projectScope, req.payload)
       if (res.ok && res.data.reloadSkills && deps.onSkillsChanged) {
         deps.onSkillsChanged()
-          .catch(() => {})
+          .catch((err) => logDiagnostic('skills', 'reload_failed', err))
           .finally(() => send(socket, { id: req.id, ok: true, data: res.data }))
         return
       }

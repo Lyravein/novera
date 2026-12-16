@@ -23,6 +23,11 @@ export const doctor = health.extend({
     'unsupported-platform',
     'ipc-start-failed',
   ]),
+  eventStream: z.enum(['active', 'dead', 'unavailable']).optional(),
+  lastDegradedCode: z.string().max(64).optional(),
+  abnormalExit: z.boolean().optional(),
+  walPending: z.boolean().optional(),
+  outdatedArtifactsCount: z.number().int().nonnegative().optional(),
 })
 
 export const novera = Rpc.define({
