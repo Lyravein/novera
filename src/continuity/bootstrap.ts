@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import {
   deterministicUuid,
@@ -6,11 +7,13 @@ import {
   isSuccessfulToolResult,
 } from '../learning/capture.js'
 import type { ContinuityStore, ImportCursorRecord, ImportMode } from '../storage/continuity-store.js'
+import type { LeaseStore } from '../storage/lease-store.js'
 import type { scopedMemory } from '../storage/memory.js'
 import type { PrivateMemoryStore } from '../storage/private-memory.js'
 import type { ResolvedProjectScope } from '../storage/scope.js'
 
 export const DEFAULT_RECENT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000
+const DEFAULT_LEASE_TTL_MS = 60_000
 
 export type SessionInfoLike = {
   id: string
@@ -146,9 +149,16 @@ export function createBootstrapRunner(deps: {
   }>
   getSessionContext: (sessionID: string) => Promise<ReadonlyArray<unknown>>
   isBusy: () => boolean
+  leaseStore?: LeaseStore
+  leaseOwner?: string
+  leaseTtlMs?: number
+  withMaintenanceTimeout?: <T>(fn: () => T) => T
   now?: () => number
 }) {
   const now = deps.now ?? (() => Date.now())
+  const leaseTtlMs = deps.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS
+  const leaseOwner = deps.leaseOwner ?? `bootstrap-pid-${process.pid}-${randomUUID().slice(0, 8)}`
+  const withTimeout = deps.withMaintenanceTimeout ?? (<T>(fn: () => T) => fn())
   const scopedMem = deps.memory(deps.scope.id)
   let inFlight = false
 
@@ -201,12 +211,28 @@ export function createBootstrapRunner(deps: {
     }
 
     inFlight = true
+    let leaseHeld = false
+    let leaseLost = false
     let processedInBatch = 0
     let skippedInBatch = 0
     let importedInBatch = 0
     let latestCursor: ImportCursorRecord | undefined = initial
 
     try {
+      if (deps.leaseStore) {
+        leaseHeld = withTimeout(() => deps.leaseStore!.tryAcquire(deps.scope.id, leaseOwner, leaseTtlMs, now()))
+        if (!leaseHeld) {
+          return {
+            status: initial.status,
+            deferred: true,
+            processedInBatch: 0,
+            skippedInBatch: 0,
+            importedInBatch: 0,
+            cursor: initial,
+          }
+        }
+      }
+
       const batchSize = Math.min(Math.max(opts?.maxSessions ?? 5, 1), 10)
       latestCursor = deps.continuity.setImportStatus(deps.scope.id, deps.scope.directory, 'running', now()) ?? initial
 
@@ -215,6 +241,17 @@ export function createBootstrapRunner(deps: {
         order: 'desc',
         cursor: latestCursor.nextCursor ?? undefined,
       })
+      if (deps.leaseStore && !withTimeout(() => deps.leaseStore!.renew(deps.scope.id, leaseOwner, leaseTtlMs, now()))) {
+        leaseHeld = false
+        return {
+          status: latestCursor.status,
+          deferred: true,
+          processedInBatch: 0,
+          skippedInBatch: 0,
+          importedInBatch: 0,
+          cursor: latestCursor,
+        }
+      }
 
       let allOlderThanWindow = page.data.length > 0
       let pausedMidBatch = false
@@ -252,6 +289,11 @@ export function createBootstrapRunner(deps: {
         }
 
         const messages = await deps.getSessionContext(session.id)
+        if (deps.leaseStore && !withTimeout(() => deps.leaseStore!.renew(deps.scope.id, leaseOwner, leaseTtlMs, now()))) {
+          leaseLost = true
+          leaseHeld = false
+          break
+        }
         const commands = extractVerifiedCommandsFromSession(session, messages, current)
         let importedForSession = 0
 
@@ -303,7 +345,7 @@ export function createBootstrapRunner(deps: {
         importedInBatch += importedForSession
       }
 
-      if (!pausedMidBatch) {
+      if (!pausedMidBatch && !leaseLost) {
         const after = deps.continuity.getImportCursor(deps.scope.id, deps.scope.directory)
         const nextCursor = page.cursor?.next ?? null
         const completed = !nextCursor || page.data.length === 0 || (after?.mode === 'recent' && allOlderThanWindow)
@@ -323,13 +365,20 @@ export function createBootstrapRunner(deps: {
 
       return {
         status: latestCursor?.status ?? 'idle',
-        deferred: false,
+        deferred: leaseLost,
         processedInBatch,
         skippedInBatch,
         importedInBatch,
         cursor: latestCursor,
       }
     } finally {
+      if (leaseHeld && deps.leaseStore) {
+        try {
+          withTimeout(() => deps.leaseStore!.release(deps.scope.id, leaseOwner))
+        } catch {
+          // Best-effort lease release on shutdown or DB close.
+        }
+      }
       inFlight = false
     }
   }

@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import server from '@lyravein/novera'
 import { doctor, health, novera } from '@lyravein/novera/rpc'
 import { getPlatformMatrix } from '../../dist/diagnostics/platform.js'
-import { logDiagnostic, resetOperationalLogForTests } from '../../dist/diagnostics/logger.js'
+import {
+  configureOperationalLog,
+  logDiagnostic,
+  recordLifecycleMarker,
+  resetOperationalLogForTests,
+} from '../../dist/diagnostics/logger.js'
 import manifest from '../../package.json' with { type: 'json' }
 
 test('only coarse health is shared and each location releases its own registration', async () => {
@@ -86,4 +91,64 @@ test('doctor schema accepts subsystem failures and logDiagnostic omits sensitive
   assert.equal(lines.length, 1)
   assert.equal(lines[0], '[novera] lifecycle: attach_failed (EACCES)')
   assert.equal(lines[0].includes('SECRET_PATH'), false)
+})
+
+test('concurrent setup() calls in one process do not falsely report abnormalExit', async () => {
+  const tempHome = mkdtempSync(join(tmpdir(), 'novera-concurrent-setup-'))
+  const dirA = join(tempHome, 'dir-a')
+  const dirB = join(tempHome, 'dir-b')
+  const dirC = join(tempHome, 'dir-c')
+  const logDir = join(tempHome, 'novera', 'logs')
+  mkdirSync(dirA, { recursive: true })
+  mkdirSync(dirB, { recursive: true })
+  mkdirSync(dirC, { recursive: true })
+
+  const prevXdgData = process.env.XDG_DATA_HOME
+  const prevLocalAppData = process.env.LOCALAPPDATA
+  process.env.XDG_DATA_HOME = tempHome
+  process.env.LOCALAPPDATA = tempHome
+  resetOperationalLogForTests()
+
+  const handlersBySite = new Map()
+  const makeCtx = (site, directory) => ({
+    location: { directory },
+    rpc: {
+      async register(_contract, handlers) {
+        handlersBySite.set(site, handlers)
+        return { async dispose() { handlersBySite.delete(site) } }
+      },
+    },
+  })
+
+  try {
+    // Simulate an already-active module load in the same process before concurrent setup() calls.
+    configureOperationalLog({ logDir, version: manifest.version })
+    recordLifecycleMarker('startup', { pid: process.pid })
+
+    const [closeA, closeB] = await Promise.all([
+      server.setup(makeCtx('A', dirA)),
+      server.setup(makeCtx('B', dirB)),
+    ])
+    const [summaryA, summaryB] = await Promise.all([
+      handlersBySite.get('A').doctorSummary({}),
+      handlersBySite.get('B').doctorSummary({}),
+    ])
+    assert.equal(summaryA.abnormalExit, undefined)
+    assert.equal(summaryB.abnormalExit, undefined)
+
+    // Simulate another isolated context in the same PID writing a startup marker before setup().
+    recordLifecycleMarker('startup', { pid: process.pid })
+    const closeC = await server.setup(makeCtx('C', dirC))
+    const summaryC = await handlersBySite.get('C').doctorSummary({})
+    assert.equal(summaryC.abnormalExit, undefined)
+
+    await Promise.all([closeA(), closeB(), closeC()])
+  } finally {
+    resetOperationalLogForTests()
+    if (prevXdgData === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = prevXdgData
+    if (prevLocalAppData === undefined) delete process.env.LOCALAPPDATA
+    else process.env.LOCALAPPDATA = prevLocalAppData
+    rmSync(tempHome, { recursive: true, force: true })
+  }
 })

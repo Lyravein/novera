@@ -285,7 +285,7 @@ export function recordLifecycleMarker(marker: 'startup' | 'shutdown_clean', meta
   }
 }
 
-export function readOperationalLogState(): {
+export function readOperationalLogState(options?: { currentPid?: number }): {
   entries: OperationalLogEntry[]
   lastDegraded?: { component: DiagnosticComponent; event: string; errorCode?: string; ts: number }
   previousAbnormalExit: boolean
@@ -313,6 +313,7 @@ export function readOperationalLogState(): {
       }
     }
 
+    const currentPid = options?.currentPid ?? process.pid
     const lifecycleMarkers = entries.filter(
       (e) => e.component === 'lifecycle' && (e.event === 'startup' || e.event === 'shutdown_clean'),
     )
@@ -323,8 +324,16 @@ export function readOperationalLogState(): {
         break
       }
     }
+    let checkIdx = lastStartupIdx - 1
+    while (
+      checkIdx >= 0 &&
+      lifecycleMarkers[checkIdx].event === 'startup' &&
+      lifecycleMarkers[checkIdx].counts?.pid === currentPid
+    ) {
+      checkIdx--
+    }
     const previousAbnormalExit =
-      lastStartupIdx > 0 && lifecycleMarkers[lastStartupIdx - 1].event !== 'shutdown_clean'
+      checkIdx >= 0 && lifecycleMarkers[checkIdx].event !== 'shutdown_clean'
 
     let lastDegraded: { component: DiagnosticComponent; event: string; errorCode?: string; ts: number } | undefined
     for (let i = entries.length - 1; i >= 0; i--) {

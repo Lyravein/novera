@@ -37,7 +37,7 @@ export function NoveraSettingsPage() {
     paused: false,
     localOnlyDisclosure: false,
   })
-  const [skillMode, setSkillMode] = createSignal<EvolutionMode>('automatic')
+  const [skillMode, setSkillMode] = createSignal<EvolutionMode>('semi-automatic')
   const [nonce, setNonce] = createSignal(0)
 
   const activeTarget = (): DesktopTarget | undefined => getActiveTarget(ctx)

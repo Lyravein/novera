@@ -416,7 +416,7 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                 original = db.read_bytes()
                 server = launch(log)
                 report = doctor(project)
-                assert report == dict(expected, storage='unavailable', finding=finding, controls='locked'), report
+                assert report == dict(expected, storage='unavailable', finding=finding, controls='locked', controlsReason='storage-unavailable'), report
                 stop(server)
                 assert original == db.read_bytes()
                 print('PASS: preserved fixture:', finding)

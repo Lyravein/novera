@@ -87,3 +87,28 @@ test('operational log rotates cleanly, enforces 0600, strips secrets/paths, and 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('readOperationalLogState skips unclosed startup markers belonging to the current live pid', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'novera-opslog-pid-'))
+  try {
+    const samePidDir = join(dir, 'same-pid')
+    configureOperationalLog({ logDir: samePidDir, version: '0.1.3' })
+    recordLifecycleMarker('startup', { pid: process.pid })
+    recordLifecycleMarker('startup', { pid: process.pid })
+    assert.equal(readOperationalLogState({ currentPid: process.pid }).previousAbnormalExit, false)
+
+    const priorCrashDir = join(dir, 'prior-crash')
+    configureOperationalLog({ logDir: priorCrashDir, version: '0.1.3' })
+    recordLifecycleMarker('startup', { pid: 1001 })
+    recordLifecycleMarker('startup', { pid: process.pid })
+    recordLifecycleMarker('startup', { pid: process.pid })
+    assert.equal(readOperationalLogState({ currentPid: process.pid }).previousAbnormalExit, true)
+
+    recordLifecycleMarker('shutdown_clean', { pid: process.pid })
+    recordLifecycleMarker('startup', { pid: process.pid })
+    assert.equal(readOperationalLogState({ currentPid: process.pid }).previousAbnormalExit, false)
+  } finally {
+    resetOperationalLogForTests()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

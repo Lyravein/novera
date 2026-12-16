@@ -8,6 +8,8 @@ One-line responsibility index for modules under `src/`:
 - `src/tui.tsx`: OpenCode TUI plugin entrypoint registering `/novera` commands, help picker, panel/router views, and footer/sidebar status slots.
 - `src/rpc.ts`: Shared Zod schemas and coarse health RPC contract (`status`, `doctorSummary`).
 - `src/storage/index.ts`: SQLite initialization, owner-only path checks, WAL/FTS5 verification, and pre-migration snapshots.
+- `src/storage/db.ts`: Minimal `SqliteDb` interface and `wrapBunDatabase` adapter decoupling domain stores from `bun:sqlite`.
+- `src/storage/lease-store.ts`: Per-scope SQLite scheduler lease store preventing cross-window maintenance races without starving other scopes.
 - `src/storage/fs-guard.ts`: Cross-platform data/runtime path resolution (`XDG`/`HOME` on Linux, `LOCALAPPDATA`/`USERPROFILE\AppData\Local` on Windows), symlink/reparse-point guards, and POSIX permission/fsync helpers.
 - `src/storage/schema.ts`: Versioned SQLite DDL migrations (v1-v7) and expected schema object lists.
 - `src/storage/scope.ts`: Internal project UUID resolution from canonical real paths and host project IDs.

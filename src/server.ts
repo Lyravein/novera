@@ -62,7 +62,7 @@ export default Plugin.define({
         if (activeSetupCount === 0) {
           recordLifecycleMarker('startup', { pid: process.pid })
         }
-        const logState = readOperationalLogState()
+        const logState = readOperationalLogState({ currentPid: process.pid })
         priorAbnormalExit = logState.previousAbnormalExit
         baselineEntryCount = logState.entries.length
       } catch {
@@ -233,6 +233,8 @@ export default Plugin.define({
                 listSessions: (input) => ctx.session.list(input),
                 getSessionContext: (sessionID) => ctx.session.context({ sessionID }),
                 isBusy: () => (lifecycle?.activeExecutionCount() ?? 0) > 0,
+                leaseStore: storage.leases,
+                withMaintenanceTimeout: storage.withMaintenanceTimeout,
               })
             : undefined
           const approvals = createApprovalService({

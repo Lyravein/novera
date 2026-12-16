@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import server from '@lyravein/novera'
+import { createBootstrapRunner } from '../../dist/continuity/bootstrap.js'
 import { resetOperationalLogForTests } from '../../dist/diagnostics/logger.js'
 import { createIdleLearningScheduler } from '../../dist/learning/scheduler.js'
 import { wrapBunDatabase } from '../../dist/storage/db.js'
@@ -146,5 +147,140 @@ test('server setup guard keys on (pid, canonicalDirectory) and cleans up duplica
     if (prevLocal === undefined) delete process.env.LOCALAPPDATA
     else process.env.LOCALAPPDATA = prevLocal
     rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('createBootstrapRunner acquires, renews, and releases per-scope leases and defers when held', async () => {
+  const raw = new DatabaseSync(':memory:')
+  const db = wrapBunDatabase(createShim(raw))
+  for (const sql of MIGRATIONS) db.exec(sql)
+  const baseLeaseStore = createLeaseStore(db)
+  let renewCalls = 0
+  const leaseStore = {
+    tryAcquire: (scope, owner, ttlMs, nowMs) => baseLeaseStore.tryAcquire(scope, owner, ttlMs, nowMs),
+    renew: (scope, owner, ttlMs, nowMs) => {
+      renewCalls++
+      return baseLeaseStore.renew(scope, owner, ttlMs, nowMs)
+    },
+    release: (scope, owner) => baseLeaseStore.release(scope, owner),
+  }
+
+  const root = mkdtempSync(join(tmpdir(), 'novera-boot-lease-'))
+  const worktree = join(root, 'wt')
+  mkdirSync(worktree, { recursive: true })
+  const scopeA = '11111111-1111-4111-8111-111111111111'
+  const scopeB = '22222222-2222-4222-8222-222222222222'
+  let nowMs = 200_000
+
+  const makeRunner = (scopeId, owner, opts = {}) => {
+    let cursorState = {
+      scope: scopeId,
+      worktree,
+      mode: 'recent',
+      windowStart: nowMs - 10_000,
+      windowEnd: nowMs,
+      nextCursor: null,
+      status: 'idle',
+      processedSessions: 0,
+      skippedSessions: 0,
+      importedFacts: 0,
+      lastSessionId: null,
+      updatedAt: nowMs,
+    }
+    const seen = new Set()
+    let listCalls = 0
+    const runner = createBootstrapRunner({
+      scope: {
+        id: scopeId,
+        hostProjectId: 'proj-1',
+        canonicalRoot: worktree,
+        directory: worktree,
+      },
+      continuity: {
+        getImportCursor: () => cursorState,
+        initImportCursor: () => cursorState,
+        setImportStatus: (_s, _w, status) => {
+          cursorState = { ...cursorState, status }
+          return cursorState
+        },
+        isSessionSeen: (_s, sid) => seen.has(sid),
+        hasObservationOrExclusion: () => false,
+        recordSessionBatchProgress: (input) => {
+          if (input.sessionId && input.outcome && !seen.has(input.sessionId)) {
+            seen.add(input.sessionId)
+            if (input.outcome === 'processed') cursorState.processedSessions += 1
+            else cursorState.skippedSessions += 1
+          }
+          if (input.nextCursor !== undefined) cursorState.nextCursor = input.nextCursor
+          if (input.status !== undefined) cursorState.status = input.status
+          return cursorState
+        },
+      },
+      memory: () => ({ prepare: () => () => true }),
+      privateStore: { nextFactRevision: () => 1 },
+      listSessions: async () => {
+        listCalls++
+        if (opts.onList) opts.onList()
+        return {
+          data: [{ id: `s-${scopeId.slice(0, 4)}`, location: { directory: worktree }, time: { updated: nowMs - 100 } }],
+          cursor: { next: null },
+        }
+      },
+      getSessionContext: async () => {
+        if (opts.onContext) opts.onContext()
+        return []
+      },
+      isBusy: () => false,
+      leaseStore,
+      leaseOwner: owner,
+      leaseTtlMs: 5_000,
+      now: () => nowMs,
+    })
+    return { runner, getListCalls: () => listCalls, getStatus: () => cursorState.status }
+  }
+
+  try {
+    // External owner holds scopeA lease -> runnerA defers without listing sessions
+    assert.equal(baseLeaseStore.tryAcquire(scopeA, 'owner-1', 5_000, nowMs), true)
+    const a = makeRunner(scopeA, 'owner-2')
+    const b = makeRunner(scopeB, 'owner-2')
+
+    const deferredRes = await a.runner.runBatch()
+    assert.equal(deferredRes.deferred, true)
+    assert.equal(deferredRes.processedInBatch, 0)
+    assert.equal(a.getListCalls(), 0)
+
+    // Unrelated scopeB runs unimpeded
+    const bRes = await b.runner.runBatch()
+    assert.equal(bRes.deferred, false)
+    assert.equal(bRes.status, 'completed')
+    assert.equal(bRes.processedInBatch, 1)
+    assert.ok(renewCalls >= 2)
+
+    // Release scopeA lease -> runnerA acquires, renews, completes, and releases
+    baseLeaseStore.release(scopeA, 'owner-1')
+    const prevRenew = renewCalls
+    const aRes = await a.runner.runBatch()
+    assert.equal(aRes.deferred, false)
+    assert.equal(aRes.status, 'completed')
+    assert.equal(aRes.processedInBatch, 1)
+    assert.ok(renewCalls > prevRenew)
+    assert.equal(baseLeaseStore.tryAcquire(scopeA, 'owner-1', 5_000, nowMs), true)
+    baseLeaseStore.release(scopeA, 'owner-1')
+
+    // If lease expires and is claimed mid-batch, renew fails and batch defers without completing
+    const c = makeRunner(scopeA, 'owner-2', {
+      onContext: () => {
+        nowMs += 6_000
+        assert.equal(baseLeaseStore.tryAcquire(scopeA, 'owner-1', 5_000, nowMs), true)
+      },
+    })
+    const lostRes = await c.runner.runBatch()
+    assert.equal(lostRes.deferred, true)
+    assert.equal(lostRes.processedInBatch, 0)
+    assert.notEqual(c.getStatus(), 'completed')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+    raw.close()
   }
 })
