@@ -30,22 +30,22 @@ Novera gives your coding agent a local, owner-controlled memory so that context 
 
 ### Install from npm (Recommended, Auto-Updating)
 
-1. Install Novera once using the pre-release semver range:
+1. Install Novera once using the `latest` tag:
 
    ```bash
-   opencode plugin add @lyravein/novera@^0.1.0
+   opencode plugin add @lyravein/novera@latest
    ```
 
-   OpenCode adds `"@lyravein/novera@^0.1.0"` to `"plugins"` in `~/.config/opencode/opencode.json`. Because this uses a range target (`^0.1.0`), OpenCode checks for updates on startup and every 24 hours, installs compatible patch releases (`0.1.x`), and reloads them automatically, keeping the previous version if a new one fails to load.
+   OpenCode adds `"@lyravein/novera@latest"` to `"plugins"` in `~/.config/opencode/opencode.json`. OpenCode checks for updates on startup and every 24 hours, installs newer releases automatically, and keeps the previous version if a new one fails to load.
 
-   We recommend `@^0.1.0` instead of `@latest` during pre-release so breaking `0.2.0` changes never reach you silently without opting in.
+   If you prefer to stay within `0.1.x` only and opt in manually to `0.2.0` later, install `@lyravein/novera@^0.1.0` instead.
 
    To check or apply updates manually, or remove the plugin:
 
    ```bash
    opencode plugin check
    opencode plugin update
-   opencode plugin remove @lyravein/novera@^0.1.0
+   opencode plugin remove @lyravein/novera@latest
    ```
 
 2. On first run in a project directory, Novera creates its local SQLite database and runs schema migrations automatically:
@@ -184,7 +184,7 @@ Measured on CachyOS x64 Linux with OpenCode 2.5.1 (`npm test` and `npm run eval`
 | `linux-x64` | **Verified** | Tested on CachyOS x64 with OpenCode 2.5.1 (`npm test`, `npm run eval`) |
 | `linux-arm64` | Unverified | Designed via POSIX/Unix IPC; host matrix verification pending |
 | `win32-x64` | Unverified | `LOCALAPPDATA` storage and named-pipe token IPC implemented; pending end-to-end Windows tester verification (CI runs `windows-latest` build, Node tests, and `bun:sqlite` smoke test) |
-| `darwin` (macOS) | Unverified / Locked | Local IPC adapter and SQLite verification pending on macOS |
+| `darwin` (macOS) | Locked | Local IPC adapter and SQLite verification pending on macOS |
 | `wsl2` | Locked | Cross-boundary IPC and path checks pending validation |
 | Remote / Paired Clients | Locked | Host-mediated remote approval is not available in OpenCode 2.5.1 (`controls: 'locked'`) |
 

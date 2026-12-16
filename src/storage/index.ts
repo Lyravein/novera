@@ -94,10 +94,10 @@ function hasColumns(db: DbLike, table: string, required: readonly string[]): boo
 function normalizeSql(sql: string): string {
   return sql
     .toLowerCase()
-    .replace(/\s*,\s*/g, ',')
-    .replace(/\(\s*/g, '(')
-    .replace(/\s*\)/g, ')')
     .replace(/\s+/g, ' ')
+    .replace(/ ?, ?/g, ',')
+    .replace(/\( /g, '(')
+    .replace(/ \)/g, ')')
 }
 
 function hasCheckClauses(db: DbLike, table: string, clauses: readonly string[]): boolean {

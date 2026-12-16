@@ -269,7 +269,7 @@ export async function attachLifecycleHooks(deps: {
   let streamState: 'active' | 'dead' | 'unavailable' =
     typeof ctx.event?.subscribe === 'function' ? 'active' : 'unavailable'
   if (ctx.event?.subscribe) {
-    ;(async () => {
+    void (async () => {
       try {
         for await (const ev of ctx.event.subscribe({
           types: [
