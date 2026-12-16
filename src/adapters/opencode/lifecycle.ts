@@ -15,6 +15,7 @@ import {
 import { observeCommandOutcome } from '../../learning/episodes.js'
 import { createContextRetriever } from '../../retrieval/context.js'
 import { extractUserObjectiveText, NOVERA_REF_OPEN } from '../../retrieval/query.js'
+import { logDiagnostic } from '../../diagnostics/logger.js'
 import type { ContinuityStore } from '../../storage/continuity-store.js'
 import type { GrantStore } from '../../storage/grants.js'
 import type { LearningStore } from '../../storage/learning-store.js'
@@ -44,10 +45,19 @@ export async function attachLifecycleHooks(deps: {
   metrics?: MetricsStore
   refreshManualSkills?: () => Promise<unknown>
   onIdle?: (reason: 'execution-idle' | 'recovery') => void
-}): Promise<{ dispose(): Promise<void>; activeExecutionCount(): number }> {
-  const { ctx, scope, memory, privateStore, grants, continuity, learning, skills, metrics, refreshManualSkills, onIdle } = deps
+  onDiagnostic?: (component: 'lifecycle', code: string, error?: unknown) => void
+}): Promise<{
+  dispose(): Promise<void>
+  activeExecutionCount(): number
+  eventStreamState(): 'active' | 'dead' | 'unavailable'
+}> {
+  const { ctx, scope, memory, privateStore, grants, continuity, learning, skills, metrics, refreshManualSkills, onIdle, onDiagnostic } = deps
+  const emitDiag = (code: string, error?: unknown) => {
+    if (onDiagnostic) onDiagnostic('lifecycle', code, error)
+    else logDiagnostic('lifecycle', code, error)
+  }
   if (!ctx.session?.hook || !ctx.session?.get || !ctx.tool?.hook || !ctx.provider?.get) {
-    return { async dispose() {}, activeExecutionCount: () => 0 }
+    return { async dispose() {}, activeExecutionCount: () => 0, eventStreamState: () => 'unavailable' }
   }
 
   const retriever = createContextRetriever({ privateStore, grants, continuity, learning, skills, metrics })
@@ -196,8 +206,9 @@ export async function attachLifecycleHooks(deps: {
       if (block) {
         event.system.push({ type: 'text', text: block })
       }
-    } catch {
+    } catch (error) {
       // Keep chat responsive on lookup or retrieval failure.
+      emitDiag('context_hook_failed', error)
     }
   })
 
@@ -211,8 +222,9 @@ export async function attachLifecycleHooks(deps: {
         `${event.model.providerID}/${event.model.id}`,
       )
       stagedCompactions.set(event.sessionID, draft)
-    } catch {
+    } catch (error) {
       // Never block native compaction.
+      emitDiag('compaction_hook_failed', error)
     }
   })
 
@@ -247,29 +259,33 @@ export async function attachLifecycleHooks(deps: {
         )
         if (res.enqueuedReflection) onIdle?.('recovery')
       }
-    } catch {
+    } catch (error) {
       // Never fail tool execution on observation errors.
+      emitDiag('tool_hook_failed', error)
     }
   })
 
   const ac = new AbortController()
+  let streamState: 'active' | 'dead' | 'unavailable' =
+    typeof ctx.event?.subscribe === 'function' ? 'active' : 'unavailable'
   if (ctx.event?.subscribe) {
     ;(async () => {
-      for await (const ev of ctx.event.subscribe({
-        types: [
-          'session.shell.ended',
-          'session.execution.started',
-          'session.execution.succeeded',
-          'session.execution.failed',
-          'session.execution.interrupted',
-          'session.compaction.ended',
-          'session.compaction.failed',
-          'session.model.selected',
-          'session.moved',
-        ],
-        signal: ac.signal,
-      })) {
-        try {
+      try {
+        for await (const ev of ctx.event.subscribe({
+          types: [
+            'session.shell.ended',
+            'session.execution.started',
+            'session.execution.succeeded',
+            'session.execution.failed',
+            'session.execution.interrupted',
+            'session.compaction.ended',
+            'session.compaction.failed',
+            'session.model.selected',
+            'session.moved',
+          ],
+          signal: ac.signal,
+        })) {
+          try {
           if (ev.type === 'session.shell.ended') {
             if (
               ev.data.shell.status === 'exited' &&
@@ -378,15 +394,27 @@ export async function attachLifecycleHooks(deps: {
               sessionTrack.delete(ev.data.sessionID)
             }
           }
-        } catch {
-          // Ignore per-event errors and continue stream.
+          } catch (error) {
+            // Log sanitized per-event error and continue stream.
+            emitDiag('event_handler_failed', error)
+          }
+        }
+        if (!ac.signal.aborted) {
+          streamState = 'dead'
+          emitDiag('event_stream_dead')
+        }
+      } catch (error) {
+        if (!ac.signal.aborted) {
+          streamState = 'dead'
+          emitDiag('event_stream_dead', error)
         }
       }
-    })().catch(() => {})
+    })()
   }
 
   return {
     activeExecutionCount: () => activeExecutions.size,
+    eventStreamState: () => streamState,
     async dispose() {
       ac.abort()
       activeExecutions.clear()

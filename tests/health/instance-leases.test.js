@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import test from 'node:test'
+import server from '@lyravein/novera'
+import { resetOperationalLogForTests } from '../../dist/diagnostics/logger.js'
+import { createIdleLearningScheduler } from '../../dist/learning/scheduler.js'
+import { wrapBunDatabase } from '../../dist/storage/db.js'
+import { createLeaseStore } from '../../dist/storage/lease-store.js'
+import { MIGRATIONS } from '../../dist/storage/schema.js'
+
+function createShim(raw) {
+  return {
+    query: (sql) => {
+      const s = raw.prepare(sql)
+      return { get: (...p) => s.get(...p), all: (...p) => s.all(...p) }
+    },
+    run: (sql, p = []) => raw.prepare(sql).run(...p),
+    exec: (sql) => raw.exec(sql),
+    transaction: (fn) => Object.assign(fn, { immediate: fn }),
+  }
+}
+
+test('per-scope LeaseStore isolates scopes, supports renew, and expires stale leases', () => {
+  const raw = new DatabaseSync(':memory:')
+  const db = wrapBunDatabase(createShim(raw))
+  for (const sql of MIGRATIONS) db.exec(sql)
+
+  const leases = createLeaseStore(db)
+  const scopeA = '11111111-1111-4111-8111-111111111111'
+  const scopeB = '22222222-2222-4222-8222-222222222222'
+
+  assert.equal(leases.tryAcquire(scopeA, 'win-1', 1000, 5000), true)
+  assert.equal(leases.tryAcquire(scopeA, 'win-2', 1000, 5500), false)
+  assert.equal(leases.renew(scopeA, 'win-2', 1000, 5500), false)
+  assert.equal(leases.renew(scopeA, 'win-1', 1000, 5500), true)
+  // win-1 renewed until 6500; win-2 still blocked at 6001, succeeds at 6501
+  assert.equal(leases.tryAcquire(scopeA, 'win-2', 1000, 6001), false)
+  assert.equal(leases.tryAcquire(scopeB, 'win-2', 1000, 5500), true)
+  assert.equal(leases.tryAcquire(scopeA, 'win-2', 1000, 6501), true)
+  leases.release(scopeA, 'win-2')
+  assert.equal(leases.tryAcquire(scopeA, 'win-1', 1000, 6502), true)
+  raw.close()
+})
+
+test('createIdleLearningScheduler coordinates per-scope leases across owners without starving other scopes', async () => {
+  const raw = new DatabaseSync(':memory:')
+  const db = wrapBunDatabase(createShim(raw))
+  for (const sql of MIGRATIONS) db.exec(sql)
+  const leaseStore = createLeaseStore(db)
+
+  const scopeA = '11111111-1111-4111-8111-111111111111'
+  const scopeB = '22222222-2222-4222-8222-222222222222'
+  let nowMs = 100_000
+  let runCountA = 0
+  let runCountB = 0
+
+  const mkDeps = (scope, owner, onRun) => ({
+    scope,
+    worktree: '/tmp/proj',
+    learning: {
+      getSettings: () => ({
+        scope, inferenceMode: 'offline', customModel: null, paused: false, localOnlyDisclosure: false, updatedAt: 0,
+      }),
+      listJobs: () => [{ id: 'j1', status: 'queued' }],
+      runRetention: () => ({ archivedCandidates: 0, purgedEpisodes: 0, purgedCheckpoints: 0, purgedNotices: 0, purgedJobs: 0 }),
+    },
+    reflection: {
+      processPending: async () => {
+        onRun()
+        return { processed: 1, completed: 1, deferred: 0, cancelled: 0, modelCalls: 0 }
+      },
+    },
+    privateStore: { runImmediate: (fn) => fn() },
+    isBusy: () => false,
+    leaseStore,
+    leaseOwner: owner,
+    leaseTtlMs: 5_000,
+    now: () => nowMs,
+  })
+
+  // Hold scopeA lease externally as owner-1
+  assert.equal(leaseStore.tryAcquire(scopeA, 'owner-1', 5_000, nowMs), true)
+
+  const schedA = createIdleLearningScheduler(mkDeps(scopeA, 'owner-2', () => { runCountA++ }))
+  const schedB = createIdleLearningScheduler(mkDeps(scopeB, 'owner-2', () => { runCountB++ }))
+
+  // owner-2 is blocked on scopeA, but scopeB runs unimpeded
+  await schedA.runNow()
+  await schedB.runNow()
+  assert.equal(runCountA, 0)
+  assert.equal(runCountB, 1)
+
+  // Release owner-1 on scopeA -> owner-2 acquires, runs, and releases
+  leaseStore.release(scopeA, 'owner-1')
+  await schedA.runNow()
+  assert.equal(runCountA, 1)
+  assert.equal(leaseStore.tryAcquire(scopeA, 'owner-1', 5_000, nowMs), true)
+
+  schedA.dispose()
+  schedB.dispose()
+  raw.close()
+})
+
+test('server setup guard keys on (pid, canonicalDirectory) and cleans up duplicate reload idempotently', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'novera-guard-'))
+  const dirA = join(root, 'a')
+  const dirB = join(root, 'b')
+  const logHome = join(root, 'data')
+  mkdirSync(dirA, { recursive: true })
+  mkdirSync(dirB, { recursive: true })
+  mkdirSync(logHome, { recursive: true })
+  const prevXdg = process.env.XDG_DATA_HOME
+  const prevLocal = process.env.LOCALAPPDATA
+  process.env.XDG_DATA_HOME = logHome
+  process.env.LOCALAPPDATA = logHome
+  resetOperationalLogForTests()
+
+  const disposed = []
+  const makeCtx = (dir, tag) => ({
+    location: { directory: dir },
+    rpc: {
+      async register(_c, _h) {
+        return { async dispose() { disposed.push(tag) } }
+      },
+    },
+  })
+
+  try {
+    const closeA1 = await server.setup(makeCtx(dirA, 'A1'))
+    const closeB1 = await server.setup(makeCtx(dirB, 'B1'))
+    // Duplicate setup on dirA triggers clean teardown of A1 without touching B1
+    const closeA2 = await server.setup(makeCtx(dirA, 'A2'))
+    assert.deepEqual(disposed, ['A1'])
+    await closeA2()
+    await closeB1()
+    // Calling stale closeA1 again is a no-op and must not double-dispose or touch other keys
+    await closeA1()
+    assert.deepEqual(disposed, ['A1', 'A2', 'B1'])
+  } finally {
+    resetOperationalLogForTests()
+    if (prevXdg === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = prevXdg
+    if (prevLocal === undefined) delete process.env.LOCALAPPDATA
+    else process.env.LOCALAPPDATA = prevLocal
+    rmSync(root, { recursive: true, force: true })
+  }
+})

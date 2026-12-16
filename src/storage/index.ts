@@ -1,6 +1,7 @@
 import { closeSync, fsyncSync, lstatSync, openSync, renameSync, rmSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { createBackupStore } from './backup-store.js'
+import { logDiagnostic } from '../diagnostics/logger.js'
 import { createContinuityStore } from './continuity-store.js'
 import {
   ensureOwnerDirectory,
@@ -21,7 +22,10 @@ import {
   V5_SCHEMA_OBJECTS,
   V6_SCHEMA_OBJECTS,
   V7_SCHEMA_OBJECTS,
+  V8_SCHEMA_OBJECTS,
 } from './schema.js'
+import { wrapBunDatabase, type SqliteDb } from './db.js'
+import { createLeaseStore } from './lease-store.js'
 import { resolveProjectScope, type ScopeLocationInput } from './scope.js'
 import { listRelinkCandidates, relinkProjectScope } from './project-relink.js'
 import { createSkillStore } from './skill-store.js'
@@ -29,6 +33,7 @@ import { basename, dirname, join } from 'node:path'
 import type { Database } from 'bun:sqlite'
 
 type Connection = Database
+type DbLike = SqliteDb | Connection
 type Finding = 'ok' | 'driver unavailable' | 'path unavailable' | 'database unavailable' |
   'newer schema' | 'invalid schema' | 'FTS5 unavailable' | 'WAL unavailable'
 
@@ -51,27 +56,63 @@ function databasePath() {
   return file
 }
 
-function scalar(db: Connection, sql: string) {
-  const statement = db.prepare(sql)
+function queryStmt(db: DbLike, sql: string) {
+  return (db as SqliteDb).query(sql)
+}
+
+function scalar(db: DbLike, sql: string) {
+  const statement = queryStmt(db, sql)
   try {
     return Object.values(statement.get() ?? {})[0]
   } finally {
-    statement.finalize()
+    statement.finalize?.()
   }
 }
 
-function checkObjects(db: Connection, names: readonly string[]): boolean {
+function checkObjects(db: DbLike, names: readonly string[]): boolean {
   const placeholders = names.map(() => '?').join(',')
-  const statement = db.prepare(`SELECT count(*) FROM sqlite_schema WHERE name IN (${placeholders})`)
+  const statement = queryStmt(db, `SELECT count(*) FROM sqlite_schema WHERE name IN (${placeholders})`)
   try {
     const count = Object.values(statement.get(...names) ?? {})[0]
     return count === names.length
   } finally {
-    statement.finalize()
+    statement.finalize?.()
   }
 }
 
-function checkSchema(db: Connection): Finding {
+function hasColumns(db: DbLike, table: string, required: readonly string[]): boolean {
+  const statement = queryStmt(db, `PRAGMA table_info(${table})`)
+  try {
+    const rows = statement.all() as Array<{ name?: unknown }>
+    const cols = new Set(rows.map((r) => String(r.name ?? '')))
+    return required.every((col) => cols.has(col))
+  } finally {
+    statement.finalize?.()
+  }
+}
+
+function normalizeSql(sql: string): string {
+  return sql
+    .toLowerCase()
+    .replace(/\s*,\s*/g, ',')
+    .replace(/\(\s*/g, '(')
+    .replace(/\s*\)/g, ')')
+    .replace(/\s+/g, ' ')
+}
+
+function hasCheckClauses(db: DbLike, table: string, clauses: readonly string[]): boolean {
+  const statement = queryStmt(db, "SELECT sql FROM sqlite_schema WHERE type='table' AND name=?")
+  try {
+    const row = statement.get(table) as { sql?: unknown } | null | undefined
+    if (!row || typeof row.sql !== 'string') return false
+    const normalized = normalizeSql(row.sql)
+    return clauses.every((clause) => normalized.includes(clause))
+  } finally {
+    statement.finalize?.()
+  }
+}
+
+export function checkSchema(db: DbLike): Finding {
   const version = Number(scalar(db, 'PRAGMA user_version'))
   if (version > MIGRATIONS.length) return 'newer schema'
   if (version === 0) {
@@ -88,7 +129,61 @@ function checkSchema(db: Connection): Finding {
   if (version === 5 && !checkObjects(db, V5_SCHEMA_OBJECTS)) return 'invalid schema'
   if (version === 6 && !checkObjects(db, V6_SCHEMA_OBJECTS)) return 'invalid schema'
   if (version === 7 && !checkObjects(db, V7_SCHEMA_OBJECTS)) return 'invalid schema'
+  if (version === 8 && !checkObjects(db, V8_SCHEMA_OBJECTS)) return 'invalid schema'
+
+  if (version >= 2) {
+    if (!hasColumns(db, 'memories', ['id', 'scope', 'fact', 'revision', 'body', 'active'])) return 'invalid schema'
+    if (!hasCheckClauses(db, 'memories', ['check(active in (0,1))'])) return 'invalid schema'
+  }
+  if (version >= 3) {
+    if (!hasColumns(db, 'memory_meta', ['scope', 'fact', 'kind', 'origin', 'created_at', 'updated_at'])) return 'invalid schema'
+    if (!hasCheckClauses(db, 'memory_meta', [
+      "check(kind in ('fact','preference','decision','procedure','note'))",
+      "check(origin in ('verified-project','explicit-user'))",
+    ])) return 'invalid schema'
+  }
+  if (version >= 4) {
+    if (!hasColumns(db, 'checkpoints', [
+      'id', 'scope', 'worktree', 'session_id', 'revision', 'status', 'goal',
+      'current_state', 'completed_work', 'decisions', 'blockers', 'open_tasks',
+      'next_steps', 'memory_refs', 'model_id', 'resumed', 'created_at', 'updated_at',
+    ])) return 'invalid schema'
+    if (!hasCheckClauses(db, 'checkpoints', [
+      "check(status in ('open','interrupted','compacted','completed'))",
+    ])) return 'invalid schema'
+  }
+  if (version >= 5) {
+    if (!hasColumns(db, 'learning_jobs', [
+      'id', 'scope', 'work_key', 'kind', 'payload', 'status', 'attempts',
+      'max_attempts', 'lease_owner', 'lease_expires_at', 'scope_generation',
+      'last_error_code', 'created_at', 'updated_at',
+    ])) return 'invalid schema'
+  }
+  if (version >= 6) {
+    if (!hasColumns(db, 'skill_settings', ['scope', 'evolution_mode', 'updated_at'])) return 'invalid schema'
+    if (!hasCheckClauses(db, 'skill_settings', [
+      "check(evolution_mode in ('automatic','semi-automatic','manual'))",
+    ])) return 'invalid schema'
+  }
+  if (version >= 8) {
+    if (!hasColumns(db, 'novera_meta', ['key', 'value'])) return 'invalid schema'
+    if (!hasColumns(db, 'scheduler_leases', ['scope', 'owner', 'expires_at', 'updated_at'])) return 'invalid schema'
+  }
   return 'ok'
+}
+
+export function runWithMaintenanceTimeout<T>(db: DbLike, fn: () => T, timeoutMs = 2000): T {
+  const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : 2000
+  db.exec(`PRAGMA busy_timeout=${safeTimeout}`)
+  try {
+    return fn()
+  } finally {
+    try {
+      db.exec('PRAGMA busy_timeout=50')
+    } catch {
+      // Best-effort restore of hot-path busy_timeout=50.
+    }
+  }
 }
 
 function sync(path: string) {
@@ -139,26 +234,28 @@ function initialize(db: Connection, backup: (version: number) => void): Finding 
     return 'FTS5 unavailable'
   }
   if (scalar(db, 'PRAGMA journal_mode=WAL') !== 'wal') return 'WAL unavailable'
-  db.exec('BEGIN IMMEDIATE')
-  try {
-    const locked = checkSchema(db)
-    if (locked !== 'ok') {
+  return runWithMaintenanceTimeout(db, () => {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const locked = checkSchema(db)
+      if (locked !== 'ok') {
+        db.exec('ROLLBACK')
+        return locked
+      }
+      let version = Number(scalar(db, 'PRAGMA user_version'))
+      if (version && version < MIGRATIONS.length) backup(version)
+      while (version < MIGRATIONS.length) {
+        db.exec(MIGRATIONS[version++])
+        db.exec(`INSERT INTO novera_migrations VALUES (${version}, unixepoch());
+          PRAGMA application_id=0x4e4f5641; PRAGMA user_version=${version}`)
+      }
+      db.exec('COMMIT')
+      return 'ok'
+    } catch (error) {
       db.exec('ROLLBACK')
-      return locked
+      throw error
     }
-    let version = Number(scalar(db, 'PRAGMA user_version'))
-    if (version && version < MIGRATIONS.length) backup(version)
-    while (version < MIGRATIONS.length) {
-      db.exec(MIGRATIONS[version++])
-      db.exec(`INSERT INTO novera_migrations VALUES (${version}, unixepoch());
-        PRAGMA application_id=0x4e4f5641; PRAGMA user_version=${version}`)
-    }
-    db.exec('COMMIT')
-    return 'ok'
-  } catch (error) {
-    db.exec('ROLLBACK')
-    throw error
-  }
+  })
 }
 
 export async function openStorage() {
@@ -178,8 +275,9 @@ export async function openStorage() {
     finding = 'database unavailable'
     db = new Database(file, { create: false, readwrite: true })
     finding = initialize(db, version => createSnapshot(Database, file!, `v${version}`, version))
-  } catch {
+  } catch (error) {
     // Only the coarse stage is safe to expose to shared clients.
+    logDiagnostic('storage', finding.replace(/\s+/g, '_'), error)
   }
   if (finding !== 'ok') close()
   const activeDb = db
@@ -195,6 +293,10 @@ export async function openStorage() {
     learning: activeDb ? createLearningStore(activeDb) : undefined,
     skills: activeDb ? createSkillStore(activeDb) : undefined,
     metrics: activeDb ? createMetricsStore(activeDb) : undefined,
+    leases: activeDb ? createLeaseStore(wrapBunDatabase(activeDb)) : undefined,
+    withMaintenanceTimeout: activeDb
+      ? <T>(fn: () => T, timeoutMs?: number) => runWithMaintenanceTimeout(activeDb, fn, timeoutMs)
+      : undefined,
     skillsRootDir: activeFile ? () => skillsRootDir(activeFile) : undefined,
     resolveScope: activeDb ? (location?: ScopeLocationInput) => resolveProjectScope(activeDb, location) : undefined,
     listProjects: activeDb ? (currentScopeId: string) => listRelinkCandidates(activeDb, currentScopeId) : undefined,

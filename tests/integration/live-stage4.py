@@ -244,7 +244,7 @@ def main():
                 assert manual_file.read_bytes() == manual_orig_bytes
                 print('PASS: manual skill untouched and duplicate/unsafe drafts rejected')
 
-                # 2. Automatic publish, duplicate learned rejection, semi-automatic staging, and promotion
+                # 2. Default semi-automatic preview, explicit automatic publish, duplicate learned rejection, semi-automatic staging, and promotion
                 base_draft = {
                     'type': 'skill.save',
                     'scopeKind': 'project',
@@ -260,6 +260,15 @@ def main():
                     'negativeExamples': ['vitest config task -> keep vitest'],
                     'evidenceRefs': ['obs-stage4-1'],
                 }
+                default_preview = ipc_preview(runtime_dir, server.pid, proj, base_draft)
+                assert default_preview['ok'] is True, default_preview
+                assert default_preview['data']['summary'].startswith('Stage learned skill draft'), default_preview
+
+                ipc_commit(runtime_dir, server.pid, proj, {
+                    'type': 'skill.settings',
+                    'scopeKind': 'project',
+                    'evolutionMode': 'automatic',
+                })
                 ipc_commit(runtime_dir, server.pid, proj, base_draft)
 
                 skills_after_v1 = api('get', f'/api/skill?location[directory]={proj}')['data']

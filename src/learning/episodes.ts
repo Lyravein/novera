@@ -184,6 +184,7 @@ export function observeCommandOutcome(deps: {
   command: string
   succeeded: boolean
   nowMs?: number
+  allowUnattributedReuseCredit?: boolean
 }): { enqueuedReflection: boolean } {
   const { learning, scope, worktree, taskKey, source, command, succeeded } = deps
   const nowMs = deps.nowMs ?? Date.now()
@@ -258,22 +259,24 @@ export function observeCommandOutcome(deps: {
     return { enqueuedReflection: res.enqueued }
   }
 
-  const procKey = `recovery:${signal.category}:${signal.toolTag}`
-  const existing = learning.getProcedureByKey(scope, procKey)
-  if (existing && existing.status !== 'invalidated' && existing.status !== 'archived') {
-    learning.upsertProcedureWithEvidence({
-      scope,
-      key: existing.key,
-      category: existing.category,
-      title: existing.title,
-      guidance: existing.guidance,
-      triggerTerms: existing.triggerTerms,
-      applicability: existing.applicability,
-      source,
-      taskKey,
-      outcome: 'verified',
-      nowMs,
-    })
+  if (deps.allowUnattributedReuseCredit === true) {
+    const procKey = `recovery:${signal.category}:${signal.toolTag}`
+    const existing = learning.getProcedureByKey(scope, procKey)
+    if (existing && existing.status !== 'invalidated' && existing.status !== 'archived') {
+      learning.upsertProcedureWithEvidence({
+        scope,
+        key: existing.key,
+        category: existing.category,
+        title: existing.title,
+        guidance: existing.guidance,
+        triggerTerms: existing.triggerTerms,
+        applicability: existing.applicability,
+        source,
+        taskKey,
+        outcome: 'verified',
+        nowMs,
+      })
+    }
   }
   return { enqueuedReflection: false }
 }

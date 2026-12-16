@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import type { LeaseStore } from '../storage/lease-store.js'
 import type { LearningStore } from '../storage/learning-store.js'
 import type { PrivateMemoryStore } from '../storage/private-memory.js'
 import { runRetentionMaintenance } from './retention.js'
@@ -14,6 +16,7 @@ const DEFAULT_DEBOUNCE_MS = 5_000
 const DEFAULT_RECOVERY_DEBOUNCE_MS = 15_000
 const DEFAULT_REFLECT_COOLDOWN_MS = 30_000
 const DEFAULT_RETENTION_INTERVAL_MS = 24 * 60 * 60 * 1000
+const DEFAULT_LEASE_TTL_MS = 60_000
 
 /**
  * Opportunistic, single-concurrency idle maintenance scheduler.
@@ -26,6 +29,10 @@ export function createIdleLearningScheduler(deps: {
   reflection: { processPending(opts?: { maxJobs?: number; respectLoad?: boolean }): Promise<unknown> }
   privateStore: Pick<PrivateMemoryStore, 'runImmediate'>
   isBusy: () => boolean
+  leaseStore?: LeaseStore
+  leaseOwner?: string
+  leaseTtlMs?: number
+  withMaintenanceTimeout?: <T>(fn: () => T) => T
   debounceMs?: number
   recoveryDebounceMs?: number
   reflectCooldownMs?: number
@@ -37,6 +44,9 @@ export function createIdleLearningScheduler(deps: {
   const recoveryDebounceMs = deps.recoveryDebounceMs ?? DEFAULT_RECOVERY_DEBOUNCE_MS
   const reflectCooldownMs = deps.reflectCooldownMs ?? DEFAULT_REFLECT_COOLDOWN_MS
   const retentionIntervalMs = deps.retentionIntervalMs ?? DEFAULT_RETENTION_INTERVAL_MS
+  const leaseTtlMs = deps.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS
+  const leaseOwner = deps.leaseOwner ?? `pid-${process.pid}-${randomUUID().slice(0, 8)}`
+  const withTimeout = deps.withMaintenanceTimeout ?? (<T>(fn: () => T) => fn())
   const now = deps.now ?? (() => Date.now())
 
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -59,7 +69,13 @@ export function createIdleLearningScheduler(deps: {
     if (deps.learning.getSettings(deps.scope).paused) return
 
     inFlight = true
+    let leaseHeld = false
     try {
+      if (deps.leaseStore) {
+        leaseHeld = withTimeout(() => deps.leaseStore!.tryAcquire(deps.scope, leaseOwner, leaseTtlMs, now()))
+        if (!leaseHeld) return
+      }
+
       const ts = now()
       if (ts - lastReflectAt >= reflectCooldownMs) {
         const jobs = deps.learning.listJobs(deps.scope, 10)
@@ -73,8 +89,10 @@ export function createIdleLearningScheduler(deps: {
       if (!disposed && !deps.isBusy()) {
         const currentTs = now()
         if (lastRetentionAt === 0 || currentTs - lastRetentionAt >= retentionIntervalMs) {
-          deps.privateStore.runImmediate(() =>
-            runRetentionMaintenance(deps.learning, deps.scope, deps.worktree, currentTs),
+          withTimeout(() =>
+            deps.privateStore.runImmediate(() =>
+              runRetentionMaintenance(deps.learning, deps.scope, deps.worktree, currentTs),
+            ),
           )
           lastRetentionAt = currentTs
         }
@@ -82,6 +100,13 @@ export function createIdleLearningScheduler(deps: {
     } catch (error) {
       deps.onError?.('idle_maintenance_failed', error)
     } finally {
+      if (leaseHeld && deps.leaseStore) {
+        try {
+          withTimeout(() => deps.leaseStore!.release(deps.scope, leaseOwner))
+        } catch {
+          // Best-effort lease release on shutdown or DB close.
+        }
+      }
       inFlight = false
     }
   }
@@ -108,6 +133,13 @@ export function createIdleLearningScheduler(deps: {
   function dispose(): void {
     disposed = true
     clearTimer()
+    if (deps.leaseStore) {
+      try {
+        withTimeout(() => deps.leaseStore!.release(deps.scope, leaseOwner))
+      } catch {
+        // Best-effort lease release on dispose.
+      }
+    }
   }
 
   return { schedule, runNow, dispose }

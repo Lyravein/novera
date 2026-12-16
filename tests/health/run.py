@@ -381,9 +381,9 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
             stop(tui)
             with closing(sqlite3.connect(db)) as connection:
                 assert connection.execute('PRAGMA journal_mode').fetchone() == ('wal',)
-                assert connection.execute('PRAGMA user_version').fetchone() == (7,)
+                assert connection.execute('PRAGMA user_version').fetchone() == (8,)
                 rows = connection.execute('SELECT * FROM novera_migrations').fetchall()
-                assert [row[0] for row in rows] == [1, 2, 3, 4, 5, 6, 7]
+                assert [row[0] for row in rows] == [1, 2, 3, 4, 5, 6, 7, 8]
                 assert connection.execute(
                     'SELECT evolution_mode FROM skill_settings',
                 ).fetchone() == ('semi-automatic',)
@@ -448,8 +448,8 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                 assert copy.execute('PRAGMA user_version').fetchone() == (1,)
                 assert copy.execute('SELECT * FROM novera_migrations').fetchall() == [(1,123)]
             with closing(sqlite3.connect(db)) as upgraded:
-                assert upgraded.execute('PRAGMA user_version').fetchone() == (7,)
-            print('PASS: recoverable pre-upgrade v1->v7 snapshot including committed WAL data')
+                assert upgraded.execute('PRAGMA user_version').fetchone() == (8,)
+            print('PASS: recoverable pre-upgrade v1->v8 snapshot including committed WAL data')
             db.unlink()
             for extra in db.parent.glob('novera.db*'):
                 extra.unlink()
@@ -490,8 +490,8 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                 assert copy2.execute('PRAGMA user_version').fetchone() == (2,)
                 assert copy2.execute('SELECT * FROM novera_migrations').fetchall() == [(1, 123), (2, 456)]
             with closing(sqlite3.connect(db)) as upgraded2:
-                assert upgraded2.execute('PRAGMA user_version').fetchone() == (7,)
-            print('PASS: recoverable pre-upgrade v2->v7 snapshot')
+                assert upgraded2.execute('PRAGMA user_version').fetchone() == (8,)
+            print('PASS: recoverable pre-upgrade v2->v8 snapshot')
             server = launch(log)
             assert doctor(project) == expected
             stop(server)
@@ -546,10 +546,10 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                 assert copy3.execute('PRAGMA user_version').fetchone() == (3,)
                 assert copy3.execute('SELECT * FROM novera_migrations').fetchall() == [(1, 123), (2, 456), (3, 789)]
             with closing(sqlite3.connect(db)) as upgraded3:
-                assert upgraded3.execute('PRAGMA user_version').fetchone() == (7,)
+                assert upgraded3.execute('PRAGMA user_version').fetchone() == (8,)
                 tables = {r[0] for r in upgraded3.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall()}
                 assert {'checkpoints', 'import_cursors', 'import_seen_sessions'}.issubset(tables)
-            print('PASS: recoverable pre-upgrade v3->v7 snapshot')
+            print('PASS: recoverable pre-upgrade v3->v8 snapshot')
             # Test v4 -> v5 upgrade snapshot
             for extra in db.parent.glob('novera.db*'):
                 extra.unlink()
@@ -619,10 +619,10 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                 assert copy4.execute('PRAGMA user_version').fetchone() == (4,)
                 assert copy4.execute('SELECT * FROM novera_migrations').fetchall() == [(1, 123), (2, 456), (3, 789), (4, 999)]
             with closing(sqlite3.connect(db)) as upgraded4:
-                assert upgraded4.execute('PRAGMA user_version').fetchone() == (7,)
+                assert upgraded4.execute('PRAGMA user_version').fetchone() == (8,)
                 tables5 = {r[0] for r in upgraded4.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall()}
                 assert {'learning_settings', 'episodes', 'procedures', 'procedure_evidence', 'learning_jobs', 'proactive_notices'}.issubset(tables5)
-            print('PASS: recoverable pre-upgrade v4->v7 snapshot')
+            print('PASS: recoverable pre-upgrade v4->v8 snapshot')
             # Test v5 -> v6 upgrade snapshot
             for extra in db.parent.glob('novera.db*'):
                 extra.unlink()
@@ -731,10 +731,10 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                 assert copy5.execute('PRAGMA user_version').fetchone() == (5,)
                 assert copy5.execute('SELECT * FROM novera_migrations').fetchall() == [(1, 123), (2, 456), (3, 789), (4, 999), (5, 1111)]
             with closing(sqlite3.connect(db)) as upgraded5:
-                assert upgraded5.execute('PRAGMA user_version').fetchone() == (7,)
+                assert upgraded5.execute('PRAGMA user_version').fetchone() == (8,)
                 tables6 = {r[0] for r in upgraded5.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall()}
                 assert {'skill_settings', 'skills', 'skill_versions', 'skill_evaluations', 'skill_companions'}.issubset(tables6)
-            print('PASS: recoverable pre-upgrade v5->v7 snapshot')
+            print('PASS: recoverable pre-upgrade v5->v8 snapshot')
             # Test v6 -> v7 upgrade snapshot
             for extra in db.parent.glob('novera.db*'):
                 extra.unlink()
@@ -873,10 +873,170 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                 assert copy6.execute('PRAGMA user_version').fetchone() == (6,)
                 assert copy6.execute('SELECT * FROM novera_migrations').fetchall() == [(1, 123), (2, 456), (3, 789), (4, 999), (5, 1111), (6, 2222)]
             with closing(sqlite3.connect(db)) as upgraded6:
-                assert upgraded6.execute('PRAGMA user_version').fetchone() == (7,)
+                assert upgraded6.execute('PRAGMA user_version').fetchone() == (8,)
                 tables7 = {r[0] for r in upgraded6.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall()}
-                assert 'retrieval_metrics' in tables7
-            print('PASS: recoverable pre-upgrade v6->v7 snapshot')
+                assert {'retrieval_metrics', 'novera_meta', 'scheduler_leases'}.issubset(tables7)
+            print('PASS: recoverable pre-upgrade v6->v8 snapshot')
+            # Test v7 -> v8 upgrade snapshot + explicit automatic skill_settings backfill
+            for extra in db.parent.glob('novera.db*'):
+                extra.unlink()
+            db.touch(mode=0o600)
+            with closing(sqlite3.connect(db)) as conn7:
+                conn7.executescript('''PRAGMA journal_mode=WAL; PRAGMA application_id=0x4e4f5641;
+                    CREATE TABLE novera_migrations(version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL) STRICT;
+                    CREATE TABLE generations(scope TEXT PRIMARY KEY, epoch INTEGER NOT NULL) STRICT;
+                    CREATE TABLE exclusions(scope TEXT, source TEXT, PRIMARY KEY(scope,source)) STRICT;
+                    CREATE TABLE pending(scope TEXT, source TEXT, fact TEXT, PRIMARY KEY(scope,source,fact)) STRICT;
+                    CREATE TABLE observations(scope TEXT, source TEXT, task TEXT NOT NULL, PRIMARY KEY(scope,source)) STRICT;
+                    CREATE TABLE memories(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, fact TEXT NOT NULL,
+                      revision INTEGER NOT NULL, body TEXT NOT NULL, active INTEGER NOT NULL CHECK(active IN (0,1)),
+                      UNIQUE(scope,id), UNIQUE(scope,fact,revision,body)) STRICT;
+                    CREATE UNIQUE INDEX current_fact ON memories(scope,fact) WHERE active=1;
+                    CREATE TABLE evidence(scope TEXT, source TEXT, memory INTEGER, PRIMARY KEY(scope,source,memory),
+                      FOREIGN KEY(scope,source) REFERENCES observations(scope,source) ON DELETE CASCADE,
+                      FOREIGN KEY(scope,memory) REFERENCES memories(scope,id) ON DELETE CASCADE) STRICT;
+                    CREATE VIRTUAL TABLE memory_fts USING fts5(body);
+                    CREATE TRIGGER index_active AFTER INSERT ON memories WHEN new.active=1 BEGIN
+                      INSERT INTO memory_fts(rowid,body) VALUES(new.id,new.body); END;
+                    CREATE TRIGGER deindex_old AFTER UPDATE OF active ON memories WHEN old.active=1 AND new.active=0 BEGIN
+                      DELETE FROM memory_fts WHERE rowid=old.id; END;
+                    CREATE TRIGGER deindex_deleted AFTER DELETE ON memories WHEN old.active=1 BEGIN
+                      DELETE FROM memory_fts WHERE rowid=old.id; END;
+                    CREATE TABLE projects(id TEXT PRIMARY KEY, host_project_id TEXT NOT NULL,
+                      canonical_root TEXT NOT NULL, directory TEXT NOT NULL, created_at INTEGER NOT NULL,
+                      UNIQUE(host_project_id, canonical_root, directory)) STRICT;
+                    CREATE TABLE memory_meta(scope TEXT NOT NULL, fact TEXT NOT NULL,
+                      kind TEXT NOT NULL CHECK(kind IN ('fact','preference','decision','procedure','note')),
+                      origin TEXT NOT NULL CHECK(origin IN ('verified-project','explicit-user')),
+                      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(scope, fact)) STRICT;
+                    CREATE TABLE policy_revisions(scope TEXT PRIMARY KEY, revision INTEGER NOT NULL) STRICT;
+                    CREATE TABLE disclosure_grants(id TEXT PRIMARY KEY, scope TEXT NOT NULL,
+                      purpose TEXT NOT NULL CHECK(purpose IN ('chat','reflection')),
+                      destination TEXT NOT NULL, data_classes TEXT NOT NULL,
+                      historical INTEGER NOT NULL CHECK(historical IN (0,1)),
+                      created_at INTEGER NOT NULL, expires_at INTEGER, revoked_at INTEGER) STRICT;
+                    CREATE INDEX grants_lookup ON disclosure_grants(scope, purpose, destination, revoked_at);
+                    CREATE TABLE checkpoints(id TEXT PRIMARY KEY, scope TEXT NOT NULL,
+                      worktree TEXT NOT NULL, session_id TEXT NOT NULL, revision INTEGER NOT NULL,
+                      status TEXT NOT NULL CHECK(status IN ('open','interrupted','compacted','completed')),
+                      goal TEXT NOT NULL, current_state TEXT NOT NULL, completed_work TEXT NOT NULL,
+                      decisions TEXT NOT NULL, blockers TEXT NOT NULL, open_tasks TEXT NOT NULL,
+                      next_steps TEXT NOT NULL, memory_refs TEXT NOT NULL, model_id TEXT,
+                      resumed INTEGER NOT NULL DEFAULT 0 CHECK(resumed IN (0,1)),
+                      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(scope, session_id)) STRICT;
+                    CREATE INDEX checkpoints_scope_worktree ON checkpoints(scope, worktree, status, updated_at);
+                    CREATE TABLE import_cursors(scope TEXT PRIMARY KEY, worktree TEXT NOT NULL,
+                      mode TEXT NOT NULL CHECK(mode IN ('recent','fresh','all')),
+                      window_start INTEGER NOT NULL, window_end INTEGER NOT NULL, next_cursor TEXT,
+                      status TEXT NOT NULL CHECK(status IN ('idle','running','paused','completed')),
+                      processed_sessions INTEGER NOT NULL DEFAULT 0, skipped_sessions INTEGER NOT NULL DEFAULT 0,
+                      imported_facts INTEGER NOT NULL DEFAULT 0, last_session_id TEXT, updated_at INTEGER NOT NULL) STRICT;
+                    CREATE TABLE import_seen_sessions(scope TEXT NOT NULL, session_id TEXT NOT NULL,
+                      outcome TEXT NOT NULL CHECK(outcome IN ('processed','skipped')),
+                      processed_at INTEGER NOT NULL, PRIMARY KEY(scope, session_id)) STRICT;
+                    CREATE TABLE learning_settings(scope TEXT PRIMARY KEY,
+                      inference_mode TEXT NOT NULL CHECK(inference_mode IN ('auto','custom','local','offline')),
+                      custom_model TEXT, paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)),
+                      local_only_disclosure INTEGER NOT NULL DEFAULT 0 CHECK(local_only_disclosure IN (0,1)),
+                      updated_at INTEGER NOT NULL) STRICT;
+                    CREATE TABLE episodes(id TEXT PRIMARY KEY, scope TEXT NOT NULL,
+                      worktree TEXT NOT NULL, task_key TEXT NOT NULL, source TEXT NOT NULL,
+                      category TEXT NOT NULL, situation TEXT NOT NULL, attempted TEXT NOT NULL,
+                      failure_kind TEXT, recovery TEXT,
+                      outcome TEXT NOT NULL CHECK(outcome IN ('failed','recovered','succeeded')),
+                      verified INTEGER NOT NULL DEFAULT 0 CHECK(verified IN (0,1)),
+                      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(scope, source)) STRICT;
+                    CREATE INDEX episodes_scope_task ON episodes(scope, task_key, created_at);
+                    CREATE TABLE procedures(id TEXT PRIMARY KEY, scope TEXT NOT NULL,
+                      key TEXT NOT NULL, category TEXT NOT NULL, title TEXT NOT NULL,
+                      guidance TEXT NOT NULL, trigger_terms TEXT NOT NULL, applicability TEXT NOT NULL,
+                      status TEXT NOT NULL CHECK(status IN ('candidate','active','quarantined','invalidated','archived')),
+                      confidence REAL NOT NULL CHECK(confidence >= 0.0 AND confidence <= 1.0),
+                      verified_tasks INTEGER NOT NULL DEFAULT 0, reuse_successes INTEGER NOT NULL DEFAULT 0,
+                      reuse_failures INTEGER NOT NULL DEFAULT 0, last_verified_at INTEGER NOT NULL,
+                      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(scope, key)) STRICT;
+                    CREATE INDEX procedures_scope_status ON procedures(scope, status, updated_at);
+                    CREATE TABLE procedure_evidence(scope TEXT NOT NULL, procedure_id TEXT NOT NULL,
+                      source TEXT NOT NULL, task_key TEXT NOT NULL,
+                      outcome TEXT NOT NULL CHECK(outcome IN ('verified','failed')),
+                      created_at INTEGER NOT NULL, PRIMARY KEY(scope, procedure_id, source),
+                      FOREIGN KEY(procedure_id) REFERENCES procedures(id) ON DELETE CASCADE) STRICT;
+                    CREATE TABLE learning_jobs(id TEXT PRIMARY KEY, scope TEXT NOT NULL,
+                      work_key TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('reflect','retention')),
+                      payload TEXT NOT NULL,
+                      status TEXT NOT NULL CHECK(status IN ('queued','leased','deferred','completed','failed','cancelled')),
+                      attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3,
+                      lease_owner TEXT, lease_expires_at INTEGER, scope_generation INTEGER NOT NULL DEFAULT 0,
+                      last_error_code TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                      UNIQUE(scope, work_key)) STRICT;
+                    CREATE INDEX learning_jobs_claim ON learning_jobs(scope, status, lease_expires_at, created_at);
+                    CREATE TABLE proactive_notices(scope TEXT NOT NULL, task_key TEXT NOT NULL,
+                      notice_key TEXT NOT NULL, created_at INTEGER NOT NULL,
+                      PRIMARY KEY(scope, task_key, notice_key)) STRICT;
+                    CREATE TABLE skill_settings(scope TEXT PRIMARY KEY,
+                      evolution_mode TEXT NOT NULL CHECK(evolution_mode IN ('automatic','semi-automatic','manual')),
+                      updated_at INTEGER NOT NULL) STRICT;
+                    CREATE TABLE skills(id TEXT PRIMARY KEY, scope TEXT NOT NULL,
+                      skill_id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
+                      status TEXT NOT NULL CHECK(status IN ('draft','active','disabled','archived')),
+                      active_version INTEGER, source_procedure_id TEXT,
+                      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(scope, skill_id)) STRICT;
+                    CREATE INDEX skills_scope_status ON skills(scope, status, updated_at);
+                    CREATE TABLE skill_versions(id TEXT PRIMARY KEY, scope TEXT NOT NULL,
+                      skill_row_id TEXT NOT NULL, version INTEGER NOT NULL,
+                      content TEXT NOT NULL, content_hash TEXT NOT NULL,
+                      trigger_text TEXT NOT NULL, prerequisites TEXT NOT NULL,
+                      workflow TEXT NOT NULL, exceptions TEXT NOT NULL, verification TEXT NOT NULL,
+                      positive_examples TEXT NOT NULL, negative_examples TEXT NOT NULL,
+                      evidence_refs TEXT NOT NULL, diff_summary TEXT NOT NULL,
+                      status TEXT NOT NULL CHECK(status IN ('draft','active','superseded','rolled_back','disabled')),
+                      created_at INTEGER NOT NULL, UNIQUE(scope, skill_row_id, version),
+                      FOREIGN KEY(skill_row_id) REFERENCES skills(id) ON DELETE CASCADE) STRICT;
+                    CREATE TABLE skill_evaluations(id TEXT PRIMARY KEY, scope TEXT NOT NULL,
+                      skill_row_id TEXT NOT NULL, version INTEGER NOT NULL,
+                      source TEXT NOT NULL, outcome TEXT NOT NULL CHECK(outcome IN ('passed','regressed')),
+                      note TEXT NOT NULL, created_at INTEGER NOT NULL,
+                      UNIQUE(scope, skill_row_id, version, source),
+                      FOREIGN KEY(skill_row_id) REFERENCES skills(id) ON DELETE CASCADE) STRICT;
+                    CREATE TABLE skill_companions(id TEXT PRIMARY KEY, scope TEXT NOT NULL,
+                      target_skill_id TEXT NOT NULL, target_fingerprint TEXT NOT NULL,
+                      guidance TEXT NOT NULL, trigger_terms TEXT NOT NULL,
+                      status TEXT NOT NULL CHECK(status IN ('active','needs_revalidation','suspended')),
+                      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(scope, target_skill_id)) STRICT;
+                    CREATE TABLE retrieval_metrics(id TEXT PRIMARY KEY, scope TEXT NOT NULL,
+                      day_bucket TEXT NOT NULL, latency_ms INTEGER NOT NULL,
+                      injected INTEGER NOT NULL CHECK(injected IN (0,1)),
+                      skipped_slow INTEGER NOT NULL DEFAULT 0 CHECK(skipped_slow IN (0,1)),
+                      estimated_tokens INTEGER NOT NULL DEFAULT 0,
+                      item_count INTEGER NOT NULL DEFAULT 0,
+                      has_handoff INTEGER NOT NULL DEFAULT 0 CHECK(has_handoff IN (0,1)),
+                      has_suggestion INTEGER NOT NULL DEFAULT 0 CHECK(has_suggestion IN (0,1)),
+                      has_graphify INTEGER NOT NULL DEFAULT 0 CHECK(has_graphify IN (0,1)),
+                      created_at INTEGER NOT NULL) STRICT;
+                    CREATE INDEX retrieval_metrics_scope_day ON retrieval_metrics(scope, day_bucket, created_at);
+                    INSERT INTO projects(id, host_project_id, canonical_root, directory, created_at)
+                      VALUES('11111111-1111-4111-8111-111111111111','legacy-proj','/tmp/legacy','/tmp/legacy',1000);
+                    INSERT INTO novera_migrations VALUES(1,123),(2,456),(3,789),(4,999),(5,1111),(6,2222),(7,3333);
+                    PRAGMA user_version=7;''')
+            server = launch(log)
+            assert doctor(project) == expected
+            stop(server)
+            snapshot_v7, = db.parent.glob('novera.db.v7.*.db')
+            assert snapshot_v7.stat().st_mode & 0o777 == 0o600
+            with closing(sqlite3.connect(snapshot_v7)) as copy7:
+                assert copy7.execute('PRAGMA integrity_check').fetchone() == ('ok',)
+                assert copy7.execute('PRAGMA user_version').fetchone() == (7,)
+                assert copy7.execute('SELECT * FROM novera_migrations').fetchall() == [
+                    (1, 123), (2, 456), (3, 789), (4, 999), (5, 1111), (6, 2222), (7, 3333)
+                ]
+            with closing(sqlite3.connect(db)) as upgraded7:
+                assert upgraded7.execute('PRAGMA user_version').fetchone() == (8,)
+                tables8 = {r[0] for r in upgraded7.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall()}
+                assert {'novera_meta', 'scheduler_leases'}.issubset(tables8)
+                assert upgraded7.execute(
+                    "SELECT evolution_mode FROM skill_settings WHERE scope='11111111-1111-4111-8111-111111111111'"
+                ).fetchone() == ('automatic',)
+            print('PASS: recoverable pre-upgrade v7->v8 snapshot and explicit skill_settings backfill')
             if 'model' in trace.read_text():
                 raise AssertionError('Unexpected model context hook')
             print('PASS: location reload and zero model context callbacks')

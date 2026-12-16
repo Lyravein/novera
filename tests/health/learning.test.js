@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { isVerifiedFreeModel, selectReflectionModel } from '../../dist/inference/selector.js'
-import { classifyCommandSignal } from '../../dist/learning/episodes.js'
+import { classifyCommandSignal, observeCommandOutcome } from '../../dist/learning/episodes.js'
 import { createReflectionWorker } from '../../dist/learning/reflection.js'
 import { createIdleLearningScheduler } from '../../dist/learning/scheduler.js'
 import { createContextRetriever } from '../../dist/retrieval/context.js'
 import { selectProactiveLines } from '../../dist/retrieval/proactive.js'
+import { createLearningStore } from '../../dist/storage/learning-store.js'
+import { MIGRATIONS } from '../../dist/storage/schema.js'
 
 test('isVerifiedFreeModel and selectReflectionModel enforce cost and policy boundaries', () => {
   assert.equal(isVerifiedFreeModel({ cost: undefined }), false)
@@ -525,4 +528,71 @@ test('createIdleLearningScheduler debounces, respects busy/paused state, and dis
   scheduler.dispose()
   await new Promise((resolve) => setTimeout(resolve, 45))
   assert.equal(reflectCalls, 2)
+})
+
+test('observeCommandOutcome fences unattributed reuse credit unless explicitly allowed', () => {
+  const raw = new DatabaseSync(':memory:')
+  const shim = {
+    query: (sql) => { const s = raw.prepare(sql); return { get: (...p) => s.get(...p), all: (...p) => s.all(...p) } },
+    prepare: (sql) => { const s = raw.prepare(sql); return { get: (...p) => s.get(...p), all: (...p) => s.all(...p) } },
+    run: (sql, p = []) => raw.prepare(sql).run(...p),
+    exec: (sql) => raw.exec(sql),
+    transaction: (fn) => Object.assign(fn, { immediate: fn }),
+  }
+  try {
+    for (const sql of MIGRATIONS) shim.exec(sql)
+
+    const scope = '11111111-1111-4111-8111-111111111111'
+    const learning = createLearningStore(shim)
+    learning.upsertProcedureWithEvidence({
+      scope,
+      key: 'recovery:test-run:runner:pytest',
+      category: 'test-run',
+      title: 'Use pytest',
+      guidance: 'Run pytest',
+      triggerTerms: ['test'],
+      applicability: 'project-default',
+      source: 'src-init',
+      taskKey: 'task-init',
+      outcome: 'verified',
+      nowMs: 1000,
+    })
+
+    const resDefault = observeCommandOutcome({
+      learning,
+      scope,
+      worktree: '/tmp/wt',
+      taskKey: 'task-2',
+      source: 'src-unattributed',
+      command: 'pytest',
+      succeeded: true,
+      nowMs: 2000,
+    })
+    assert.equal(resDefault.enqueuedReflection, false)
+
+    const procAfterDefault = learning.getProcedureByKey(scope, 'recovery:test-run:runner:pytest')
+    assert.equal(procAfterDefault?.verifiedTasks, 1)
+    assert.equal(procAfterDefault?.reuseSuccesses, 1)
+    assert.equal(procAfterDefault?.status, 'candidate')
+
+    const resExplicit = observeCommandOutcome({
+      learning,
+      scope,
+      worktree: '/tmp/wt',
+      taskKey: 'task-3',
+      source: 'src-attributed',
+      command: 'pytest',
+      succeeded: true,
+      nowMs: 3000,
+      allowUnattributedReuseCredit: true,
+    })
+    assert.equal(resExplicit.enqueuedReflection, false)
+
+    const procAfterExplicit = learning.getProcedureByKey(scope, 'recovery:test-run:runner:pytest')
+    assert.equal(procAfterExplicit?.verifiedTasks, 2)
+    assert.equal(procAfterExplicit?.reuseSuccesses, 2)
+    assert.equal(procAfterExplicit?.status, 'active')
+  } finally {
+    raw.close()
+  }
 })

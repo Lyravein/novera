@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { reconcileCompanions, selectCompanionLines } from '../../dist/skills/companions.js'
 import { previewSkillAction } from '../../dist/privacy/skill-actions.js'
@@ -12,6 +13,8 @@ import {
   stageSkillDraft,
 } from '../../dist/skills/publisher.js'
 import { fingerprintContent, validateSkillDraft } from '../../dist/skills/validator.js'
+import { MIGRATIONS } from '../../dist/storage/schema.js'
+import { createSkillStore } from '../../dist/storage/skill-store.js'
 
 const VALID_DRAFT = {
   skillId: 'novera-pytest-recovery',
@@ -316,4 +319,39 @@ test('validateSkillDraft escapes YAML frontmatter and previewSkillAction rejects
     action: { type: 'skill.evaluate', scopeKind: 'project', skillId: 'novera-test', version: 99, source: 's1', outcome: 'passed', note: 'ok' },
   })
   assert.deepEqual(badEval, { ok: false, code: 'invalid' })
+})
+
+test('createSkillStore defaults new scopes to semi-automatic and persists explicit automatic rows', () => {
+  const raw = new DatabaseSync(':memory:')
+  const shim = {
+    query: (sql) => { const s = raw.prepare(sql); return { get: (...p) => s.get(...p), all: (...p) => s.all(...p) } },
+    run: (sql, p = []) => raw.prepare(sql).run(...p),
+    exec: (sql) => raw.exec(sql),
+    transaction: (fn) => Object.assign(fn, { immediate: fn }),
+  }
+  try {
+    for (const sql of MIGRATIONS) shim.exec(sql)
+
+    const scope = '11111111-1111-4111-8111-111111111111'
+    const skills = createSkillStore(shim)
+
+    assert.deepEqual(skills.getSkillSettings(scope), {
+      scope,
+      evolutionMode: 'semi-automatic',
+      updatedAt: 0,
+    })
+
+    const updatedAuto = skills.updateSkillSettings(scope, 'automatic', 3000)
+    assert.deepEqual(updatedAuto, { scope, evolutionMode: 'automatic', updatedAt: 3000 })
+    assert.deepEqual(skills.getSkillSettings(scope), { scope, evolutionMode: 'automatic', updatedAt: 3000 })
+
+    const row = shim.query('SELECT evolution_mode, updated_at FROM skill_settings WHERE scope=?').get(scope)
+    assert.equal(row?.evolution_mode, 'automatic')
+    assert.equal(row?.updated_at, 3000)
+
+    skills.updateSkillSettings(scope, 'manual', 4000)
+    assert.deepEqual(skills.getSkillSettings(scope), { scope, evolutionMode: 'manual', updatedAt: 4000 })
+  } finally {
+    raw.close()
+  }
 })

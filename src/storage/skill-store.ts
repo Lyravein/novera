@@ -67,16 +67,12 @@ export function createSkillStore(db: Database) {
     const row = db.query<{ scope: string; evolution_mode: SkillEvolutionMode; updated_at: number }, [string]>(
       'SELECT * FROM skill_settings WHERE scope=?',
     ).get(scope)
-    if (!row) return { scope, evolutionMode: 'automatic', updatedAt: 0 }
+    if (!row) return { scope, evolutionMode: 'semi-automatic', updatedAt: 0 }
     return { scope: row.scope, evolutionMode: row.evolution_mode, updatedAt: row.updated_at }
   }
 
   function updateSkillSettings(scope: string, evolutionMode: SkillEvolutionMode, nowMs = Date.now()): SkillSettings {
     assertScope(scope)
-    if (evolutionMode === 'automatic') {
-      db.run('DELETE FROM skill_settings WHERE scope=?', [scope])
-      return { scope, evolutionMode: 'automatic', updatedAt: 0 }
-    }
     db.run(
       `INSERT INTO skill_settings(scope, evolution_mode, updated_at) VALUES(?,?,?)
        ON CONFLICT(scope) DO UPDATE SET evolution_mode=excluded.evolution_mode, updated_at=excluded.updated_at`,

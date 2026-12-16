@@ -158,6 +158,15 @@ CREATE TABLE retrieval_metrics(id TEXT PRIMARY KEY, scope TEXT NOT NULL,
   created_at INTEGER NOT NULL) STRICT;
 CREATE INDEX retrieval_metrics_scope_day ON retrieval_metrics(scope, day_bucket, created_at);`
 
+export const META_AND_LEASES_SCHEMA_V8 = `
+CREATE TABLE novera_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+CREATE TABLE scheduler_leases(scope TEXT PRIMARY KEY, owner TEXT NOT NULL,
+  expires_at INTEGER NOT NULL, updated_at INTEGER NOT NULL) STRICT;
+INSERT OR IGNORE INTO skill_settings(scope, evolution_mode, updated_at)
+  SELECT id, 'automatic', unixepoch() * 1000 FROM projects;
+INSERT OR IGNORE INTO skill_settings(scope, evolution_mode, updated_at)
+  SELECT DISTINCT scope, 'automatic', unixepoch() * 1000 FROM skills;`
+
 export const MIGRATIONS = [
   V1_MIGRATIONS_SQL,
   MEMORY_SCHEMA_V2,
@@ -166,6 +175,7 @@ export const MIGRATIONS = [
   LEARNING_SCHEMA_V5,
   SKILL_SCHEMA_V6,
   METRICS_SCHEMA_V7,
+  META_AND_LEASES_SCHEMA_V8,
 ] as const
 
 export const V2_SCHEMA_OBJECTS = [
@@ -226,4 +236,10 @@ export const V7_SCHEMA_OBJECTS = [
   ...V6_SCHEMA_OBJECTS,
   'retrieval_metrics',
   'retrieval_metrics_scope_day',
+] as const
+
+export const V8_SCHEMA_OBJECTS = [
+  ...V7_SCHEMA_OBJECTS,
+  'novera_meta',
+  'scheduler_leases',
 ] as const

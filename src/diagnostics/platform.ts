@@ -30,6 +30,11 @@ export type DoctorSummaryInput = {
   platform?: string
   supportLevel?: PlatformSupportLevel
   controlsReason?: DoctorControlsReason
+  eventStream?: 'active' | 'dead' | 'unavailable'
+  lastDegradedCode?: string
+  abnormalExit?: boolean
+  walPending?: boolean
+  outdatedArtifactsCount?: number
 }
 
 export function getPlatformMatrix(
@@ -54,8 +59,8 @@ export function getPlatformMatrix(
     matrix: [
       { target: 'linux-x64', support: 'verified', notes: 'CachyOS x64 + OpenCode 2.5.1 + bun:sqlite + 0700/0600 Unix IPC' },
       { target: 'linux-arm64', support: 'unverified', notes: 'Designed via POSIX/Unix IPC; host matrix verification pending' },
-      { target: 'darwin-arm64', support: 'unverified', notes: 'Local IPC adapter and SQLite verification pending' },
-      { target: 'darwin-x64', support: 'unverified', notes: 'Local IPC adapter and SQLite verification pending' },
+      { target: 'darwin-arm64', support: 'locked', notes: 'Deferred until 0.2 cross-platform validation' },
+      { target: 'darwin-x64', support: 'locked', notes: 'Deferred until 0.2 cross-platform validation' },
       { target: 'win32-x64', support: 'unverified', notes: 'Windows LOCALAPPDATA storage and named-pipe token IPC implemented; host verification pending' },
       { target: 'wsl2', support: 'locked', notes: 'Cross-boundary IPC and path checks pending validation' },
     ],
@@ -75,20 +80,25 @@ export function formatDoctorSummary(
   const support = result.supportLevel ?? fallbackPlatform.supportLevel
   const tag = `[${target}, ${support}]`
 
+  let base: string
   if (result.finding !== 'ok') {
     const reason = result.controlsReason && result.controlsReason !== 'ok'
       ? result.controlsReason
       : 'storage-unavailable'
-    return `Novera: ${result.finding}; locked (${reason}) ${tag}`
+    base = `Novera: ${result.finding}; locked (${reason}) ${tag}`
+  } else if (result.controls === 'local-only' && options.localClientAvailable !== false) {
+    base = `Novera: DB ready; local-only ${tag}`
+  } else {
+    const reason = result.controls !== 'local-only'
+      ? (result.controlsReason && result.controlsReason !== 'ok' ? result.controlsReason : 'server-ipc-locked')
+      : (options.clientReason ?? 'client-ipc-unavailable')
+    base = `Novera: DB ready; locked (${reason}) ${tag}`
   }
 
-  const localOk = result.controls === 'local-only' && options.localClientAvailable !== false
-  if (localOk) {
-    return `Novera: DB ready; local-only ${tag}`
-  }
-
-  const reason = result.controls !== 'local-only'
-    ? (result.controlsReason && result.controlsReason !== 'ok' ? result.controlsReason : 'server-ipc-locked')
-    : (options.clientReason ?? 'client-ipc-unavailable')
-  return `Novera: DB ready; locked (${reason}) ${tag}`
+  const extras: string[] = []
+  if (result.eventStream === 'dead') extras.push('; event stream dead')
+  if (result.abnormalExit === true) extras.push('; prior abnormal exit')
+  if (result.walPending === true) extras.push('; WAL cleanup pending')
+  if (result.lastDegradedCode) extras.push(`; last error: ${result.lastDegradedCode}`)
+  return base + extras.join('')
 }
