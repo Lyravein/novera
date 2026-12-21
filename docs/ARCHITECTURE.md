@@ -16,7 +16,9 @@ One-line responsibility index for modules under `src/`:
 - `src/storage/project-relink.ts`: Candidate discovery and transactional scope migration for moved or renamed project folders.
 - `src/storage/memory.ts`: Scoped observation admission, revision conflict resolution, forget exclusions, and FTS5 retrieval.
 - `src/storage/private-memory.ts`: Explicit user memory CRUD, FTS5 search, forget semantics, and scope revision fingerprints.
-- `src/storage/purge.ts`: SQLite/FTS5/WAL purge hygiene, normalized body hashes, unified forget-by-ID and content-scan purge across DB/skills/logs, and outdated artifact listing/purge.
+- `src/storage/purge.ts`: Unified forget-by-ID purge facade re-exporting purge hygiene and content-scan helpers.
+- `src/storage/purge-hygiene.ts`: SQLite/FTS5/WAL purge hygiene, normalized body hashes, shared forget helpers, and outdated artifact listing/purge.
+- `src/storage/purge-content.ts`: Content-scan purge across memories, checkpoints, episodes, procedures, jobs, skills, logs, and skill files.
 - `src/storage/grants.ts`: Revocable outbound disclosure grants, policy revisions, and `canDisclose` enforcement.
 - `src/storage/backup-store.ts`: Scoped backup export, exclusion checks, pre-restore snapshot hook, and transactional restore.
 - `src/storage/continuity-store.ts`: Worktree-isolated handoff checkpoints, bounded import cursors, and seen-session deduplication ledger.
