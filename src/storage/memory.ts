@@ -42,6 +42,7 @@ export function scopedMemory(db: Database) {
           .get(scope, source)) return false
         if (!db.run('INSERT OR IGNORE INTO observations VALUES(?,?,?)', [scope, source, task]).changes) return false
         db.run('DELETE FROM pending WHERE scope=? AND source=?', [scope, source])
+        db.exec('PRAGMA secure_delete=ON')
         for (const [fact, value] of claims) {
           const body = `${fact}: ${value}`
           const latest = db.query<{ revision: number }, [string,string]>(
@@ -51,8 +52,19 @@ export function scopedMemory(db: Database) {
             AND (revision<? OR (revision=? AND body<>?))`, [scope, fact, revision, revision, body])
           db.run('INSERT OR IGNORE INTO memories(scope,fact,revision,body,active) VALUES(?,?,?,?,?)',
             [scope, fact, revision, body, Number(revision > latest)])
-          db.run(`INSERT INTO evidence SELECT scope,?,id FROM memories
+          db.run(`INSERT OR IGNORE INTO evidence SELECT scope,?,id FROM memories
             WHERE scope=? AND fact=? AND revision=? AND body=?`, [source, scope, fact, revision, body])
+          const active = db.query<{ id: number }, [string, string]>(
+            'SELECT id FROM memories WHERE scope=? AND fact=? AND active=1').get(scope, fact)
+          if (active) {
+            db.run(`INSERT OR IGNORE INTO evidence(scope, source, memory)
+              SELECT e.scope, e.source, ? FROM evidence e
+              JOIN memories m ON m.id=e.memory AND m.scope=e.scope
+              WHERE m.scope=? AND m.fact=? AND m.active=0`, [active.id, scope, fact])
+            db.run(`DELETE FROM memory_fts WHERE rowid IN
+              (SELECT id FROM memories WHERE scope=? AND fact=? AND active=0)`, [scope, fact])
+            db.run('DELETE FROM memories WHERE scope=? AND fact=? AND active=0', [scope, fact])
+          }
         }
         return true
       }).immediate

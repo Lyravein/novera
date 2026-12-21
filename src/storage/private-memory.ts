@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Database } from 'bun:sqlite'
+import { wrapBunDatabase } from './db.js'
+import { purgeFtsShadowTables } from './purge.js'
 import { isValidScope } from './scope.js'
 
 export const MEMORY_KINDS = ['fact', 'preference', 'decision', 'procedure', 'note'] as const
@@ -57,6 +59,8 @@ function sanitizeFtsQuery(raw: string): string | undefined {
 export type PrivateMemoryStore = ReturnType<typeof createPrivateStore>
 
 export function createPrivateStore(db: Database) {
+  const sqlite = wrapBunDatabase(db)
+
   function assertScope(scope: string) {
     if (!isValidScope(scope)) throw new Error('Invalid scope')
   }
@@ -144,16 +148,40 @@ export function createPrivateStore(db: Database) {
     }
   }
 
-  function edit(scope: string, fact: string, body: string, nowMs = Date.now()): PrivateMemoryItem | undefined {
+  function edit(
+    scope: string,
+    fact: string,
+    body: string,
+    nowMs = Date.now(),
+    opts?: { redactPrevious?: boolean },
+  ): PrivateMemoryItem | undefined {
     assertScope(scope)
     const current = getByFact(scope, fact)
     if (!current) return undefined
     const nextRevision = current.revision + 1
+    const redactPrevious = opts?.redactPrevious !== false
+    if (redactPrevious) db.exec('PRAGMA secure_delete=ON')
     db.run('UPDATE memories SET active=0 WHERE scope=? AND fact=? AND active=1', [scope, fact])
     const result = db.run(
       'INSERT INTO memories(scope, fact, revision, body, active) VALUES(?,?,?,?,1)',
       [scope, fact, nextRevision, body],
     )
+    if (redactPrevious) {
+      const newId = Number(result.lastInsertRowid)
+      db.run(
+        `INSERT OR IGNORE INTO evidence(scope, source, memory)
+         SELECT e.scope, e.source, ? FROM evidence e
+         JOIN memories m ON m.id=e.memory AND m.scope=e.scope
+         WHERE m.scope=? AND m.fact=? AND m.active=0`,
+        [newId, scope, fact],
+      )
+      db.run(
+        'DELETE FROM memory_fts WHERE rowid IN (SELECT id FROM memories WHERE scope=? AND fact=? AND active=0)',
+        [scope, fact],
+      )
+      db.run('DELETE FROM memories WHERE scope=? AND fact=? AND active=0', [scope, fact])
+      purgeFtsShadowTables(sqlite)
+    }
     db.run(
       `INSERT INTO memory_meta(scope, fact, kind, origin, created_at, updated_at) VALUES(?,?,?,?,?,?)
        ON CONFLICT(scope, fact) DO UPDATE SET updated_at=excluded.updated_at`,
@@ -176,6 +204,7 @@ export function createPrivateStore(db: Database) {
     assertScope(scope)
     const exists = db.query('SELECT 1 FROM memories WHERE scope=? AND fact=? LIMIT 1').get(scope, fact)
     if (!exists) return false
+    db.exec('PRAGMA secure_delete=ON')
     db.run(
       'INSERT OR IGNORE INTO exclusions SELECT scope, source FROM pending WHERE scope=? AND fact=?',
       [scope, fact],
@@ -190,6 +219,10 @@ export function createPrivateStore(db: Database) {
       [scope, fact],
     )
     db.run('INSERT OR IGNORE INTO exclusions(scope, source) VALUES(?, ?)', [scope, `fact:${fact}`])
+    db.run(
+      'DELETE FROM memory_fts WHERE rowid IN (SELECT id FROM memories WHERE scope=? AND fact=?)',
+      [scope, fact],
+    )
     db.run('DELETE FROM memories WHERE scope=? AND fact=?', [scope, fact])
     db.run(
       `DELETE FROM observations WHERE scope=? AND NOT EXISTS
@@ -201,6 +234,7 @@ export function createPrivateStore(db: Database) {
       'INSERT INTO generations VALUES(?,1) ON CONFLICT(scope) DO UPDATE SET epoch=epoch+1',
       [scope],
     )
+    purgeFtsShadowTables(sqlite)
     return true
   }
 
