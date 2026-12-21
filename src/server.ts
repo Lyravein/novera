@@ -21,6 +21,7 @@ import { createApprovalService } from './privacy/approvals.js'
 import { doctor, novera } from './rpc.js'
 import { resolveDataDir } from './storage/fs-guard.js'
 import { openStorage } from './storage/index.js'
+import { listOutdatedArtifacts } from './storage/purge.js'
 import type { z } from 'zod'
 
 const activeInstances = new Map<string, () => Promise<void>>()
@@ -42,6 +43,13 @@ export default Plugin.define({
     if (prior) {
       await prior()
       logDiagnostic('control', 'duplicate_setup_reloaded')
+    }
+
+    let dataDir: string | undefined
+    try {
+      dataDir = resolveDataDir()
+    } catch {
+      dataDir = undefined
     }
 
     let logConfigured = false
@@ -237,6 +245,12 @@ export default Plugin.define({
                 withMaintenanceTimeout: storage.withMaintenanceTimeout,
               })
             : undefined
+          let skillsRoot: string | undefined
+          try {
+            skillsRoot = storage.skillsRootDir?.()
+          } catch {
+            skillsRoot = undefined
+          }
           const approvals = createApprovalService({
             privateStore: storage.privateStore,
             grants,
@@ -246,6 +260,8 @@ export default Plugin.define({
             skills: storage.skills,
             metrics: storage.metrics,
             skillsRootDir: storage.skillsRootDir,
+            skillsRoot,
+            dataDir,
             getInstalledManualSkills: skillAdapter?.getInstalledManualSkills,
             listProjects: storage.listProjects,
             relinkScope: storage.relinkScope,
@@ -349,6 +365,14 @@ export default Plugin.define({
           if (!lastDegradedCode && streamState === 'dead') {
             lastDegradedCode = 'lifecycle:event_stream_dead'
           }
+          let outdatedArtifactsCount = 0
+          if (storage.finding === 'ok' && dataDir && storage.backupStore) {
+            try {
+              outdatedArtifactsCount = listOutdatedArtifacts(dataDir, storage.backupStore.lastPurgeAt()).length
+            } catch {
+              outdatedArtifactsCount = 0
+            }
+          }
           return {
             ...status,
             finding,
@@ -358,6 +382,7 @@ export default Plugin.define({
             controlsReason,
             ...(streamState === 'dead' ? { eventStream: 'dead' as const } : {}),
             ...(priorAbnormalExit ? { abnormalExit: true } : {}),
+            ...(outdatedArtifactsCount > 0 ? { outdatedArtifactsCount } : {}),
             ...(lastDegradedCode ? { lastDegradedCode } : {}),
           }
         },

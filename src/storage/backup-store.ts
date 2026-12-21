@@ -1,5 +1,7 @@
 import type { Database } from 'bun:sqlite'
+import { wrapBunDatabase } from './db.js'
 import type { MemoryKind } from './private-memory.js'
+import { getLastPurgeAt, normalizeBodyHash } from './purge.js'
 import { GLOBAL_SCOPE, isValidScope } from './scope.js'
 
 export type ExportedSourceRef = {
@@ -130,7 +132,12 @@ export function createBackupStore(
     return { memories, projects }
   }
 
-  function hasExcludedSource(scope: string, fact: string, sources: readonly ExportedSourceRef[]): boolean {
+  function hasExcludedSource(
+    scope: string,
+    fact: string,
+    sources: readonly ExportedSourceRef[],
+    body?: string,
+  ): boolean {
     assertScope(scope)
     if (db.query('SELECT 1 FROM exclusions WHERE scope=? AND source=?').get(scope, `fact:${fact}`)) {
       return true
@@ -140,7 +147,17 @@ export function createBackupStore(
         return true
       }
     }
+    if (typeof body === 'string' && body.length > 0) {
+      const hash = normalizeBodyHash(body)
+      if (db.query('SELECT 1 FROM restore_exclusions WHERE scope=? AND content_sha256=?').get(scope, hash)) {
+        return true
+      }
+    }
     return false
+  }
+
+  function lastPurgeAt(): number {
+    return getLastPurgeAt(wrapBunDatabase(db))
   }
 
   function activeBodySet(scope: string): { facts: Set<string>; bodies: Set<string> } {
@@ -185,7 +202,7 @@ export function createBackupStore(
     let skippedFiltered = 0
 
     for (const rec of records) {
-      if (hasExcludedSource(scope, rec.fact, rec.sources)) {
+      if (hasExcludedSource(scope, rec.fact, rec.sources, rec.body)) {
         skippedExcluded++
         continue
       }
@@ -249,5 +266,6 @@ export function createBackupStore(
     hasExcludedSource,
     activeBodySet,
     applyRestore,
+    lastPurgeAt,
   }
 }

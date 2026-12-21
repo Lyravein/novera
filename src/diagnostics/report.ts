@@ -45,7 +45,9 @@ const EMPTY_RETRIEVAL: RetrievalStatsSummary = {
  * latency percentiles, token estimates, Graphify availability, and platform support.
  * Never includes memory bodies, prompts, secrets, or filesystem paths.
  */
-export function buildSanitizedDoctorReport(stats: Omit<DashboardStats, 'reportText'>): string {
+export function buildSanitizedDoctorReport(
+  stats: Omit<DashboardStats, 'reportText'> & { outdatedArtifactsCount?: number },
+): string {
   const r = stats.retrieval
   const lines = [
     `Platform: ${stats.platform.currentTarget} (${stats.platform.supportLevel}, ${stats.platform.sqliteDriver})`,
@@ -55,6 +57,9 @@ export function buildSanitizedDoctorReport(stats: Omit<DashboardStats, 'reportTe
     `Latency: p50=${r.p50LatencyMs}ms p95=${r.p95LatencyMs}ms max=${r.maxLatencyMs}ms | Avg injected=${r.avgEstimatedTokens} tok`,
     `Graphify: ${stats.graphify.available ? `ready (${stats.graphify.nodeCount} nodes, ${stats.graphify.edgeCount} edges)` : stats.graphify.reason}`,
   ]
+  if (stats.outdatedArtifactsCount && stats.outdatedArtifactsCount > 0) {
+    lines.push(`Outdated artifacts: ${stats.outdatedArtifactsCount}`)
+  }
   return lines.join('\n')
 }
 

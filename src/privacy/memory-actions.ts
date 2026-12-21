@@ -15,7 +15,15 @@ import type {
 import type { LearningStore } from '../storage/learning-store.js'
 import type { MemoryKind, PrivateMemoryItem, PrivateMemoryStore } from '../storage/private-memory.js'
 import type { ProjectScopeSummary, RelinkResult } from '../storage/project-relink.js'
-import { purgeByFactId, type PurgeDeps } from '../storage/purge.js'
+import {
+  getLastPurgeAt,
+  listOutdatedArtifacts,
+  purgeByContentScan,
+  purgeByFactId,
+  purgeOutdatedArtifacts,
+  type PurgeDeps,
+  type PurgeSummary,
+} from '../storage/purge.js'
 import type { SkillStore } from '../storage/skill-store.js'
 import { validateDestination, validateMemoryBody } from './filter.js'
 
@@ -46,12 +54,32 @@ export type MemoryApprovalAction =
       kinds?: readonly MemoryKind[]
     }
   | { type: 'project.relink'; scopeKind: 'project'; sourceScopeId: string }
+  | { type: 'purge.artifacts'; scopeKind: 'project' }
+  | { type: 'purge.content'; scopeKind: 'project'; query: string }
+
+function resolveLastPurgeAt(deps: {
+  db?: SqliteDb
+  backup?: Pick<BackupStore, 'lastPurgeAt'>
+  purge?: PurgeDeps
+}): number | undefined {
+  if (deps.db) return getLastPurgeAt(deps.db)
+  if (deps.backup) return deps.backup.lastPurgeAt()
+  if (deps.purge) return getLastPurgeAt(deps.purge.db)
+  return undefined
+}
+
+function artifactLabel(artifact: { kind: 'snapshot' | 'backup'; name: string }): string {
+  return artifact.kind === 'backup' ? `backups/${artifact.name}` : artifact.name
+}
 
 export function previewMemoryAction(deps: {
   privateStore: Pick<PrivateMemoryStore, 'list' | 'getByFact'>
   grants: Pick<GrantStore, 'get'>
   backup?: BackupStore
   listProjects?: (currentScopeId: string) => ProjectScopeSummary[]
+  dataDir?: string
+  db?: SqliteDb
+  purge?: PurgeDeps
   resolvedScope: string
   projectScope: string
   action: MemoryApprovalAction
@@ -64,7 +92,7 @@ export function previewMemoryAction(deps: {
       archiveSha256?: string
     }
   | { ok: false; code: 'unavailable' | 'invalid' | 'rejected' } {
-  const { privateStore, grants, backup, listProjects, resolvedScope, projectScope, action } = deps
+  const { privateStore, grants, backup, listProjects, dataDir, db, purge, resolvedScope, projectScope, action } = deps
 
   if (action.type === 'remember') {
     const checked = validateMemoryBody(action.body)
@@ -159,6 +187,32 @@ export function previewMemoryAction(deps: {
     }
   }
 
+  if (action.type === 'purge.artifacts') {
+    if (!dataDir) return { ok: false, code: 'unavailable' }
+    const lastPurgeAt = resolveLastPurgeAt({ db, backup, purge })
+    if (lastPurgeAt === undefined) return { ok: false, code: 'unavailable' }
+    const artifacts = listOutdatedArtifacts(dataDir, lastPurgeAt)
+    return {
+      ok: true,
+      normalizedAction: action,
+      summary: `Purge ${artifacts.length} outdated local artifacts`,
+      consequences: artifacts.length === 0
+        ? 'No outdated snapshots or backups found.'
+        : `Deletes ${artifacts.map(artifactLabel).join(', ')}.`,
+    }
+  }
+
+  if (action.type === 'purge.content') {
+    const query = action.query.trim()
+    if (query.length === 0 || query.length > 200) return { ok: false, code: 'invalid' }
+    return {
+      ok: true,
+      normalizedAction: { ...action, query },
+      summary: `Purge matching content in ${action.scopeKind} scope`,
+      consequences: 'Deletes matching memories, learning records, checkpoints, and skills and records content tombstones.',
+    }
+  }
+
   if (!backup) return { ok: false, code: 'unavailable' }
   const staged = stageRestoreArchive(
     backup,
@@ -187,6 +241,7 @@ export function commitMemoryAction(deps: {
   learning?: Pick<LearningStore, 'onScopeForget'>
   skills?: Pick<SkillStore, 'onScopeForget'>
   db?: SqliteDb
+  dataDir?: string
   skillsRoot?: string
   purge?: PurgeDeps
   relinkScope?: (input: { fromScopeId: string; toScopeId: string; toWorktree: string; nowMs?: number }) => RelinkResult | undefined
@@ -205,6 +260,8 @@ export function commitMemoryAction(deps: {
   restored?: RestoreResult
   relink?: RelinkResult
   reloadSkills?: boolean
+  purgedArtifacts?: { deleted: string[]; count: number }
+  purgedContent?: PurgeSummary
 } | null {
   const {
     privateStore,
@@ -212,6 +269,10 @@ export function commitMemoryAction(deps: {
     backup,
     learning,
     skills,
+    db,
+    dataDir,
+    skillsRoot,
+    purge,
     relinkScope,
     worktree,
     resolvedScope,
@@ -285,6 +346,37 @@ export function commitMemoryAction(deps: {
     })
     if (!relink) return null
     return { relink, reloadSkills: relink.migratedSkills > 0 }
+  }
+  if (action.type === 'purge.artifacts') {
+    if (!dataDir) throw new Error('Artifact purge unavailable')
+    const lastPurgeAt = resolveLastPurgeAt({ db, backup, purge })
+    if (lastPurgeAt === undefined) throw new Error('Artifact purge unavailable')
+    const { deleted } = purgeOutdatedArtifacts(dataDir, lastPurgeAt)
+    return { purgedArtifacts: { deleted, count: deleted.length } }
+  }
+  if (action.type === 'purge.content') {
+    const purgeDeps: PurgeDeps | undefined = purge
+      ? {
+          ...purge,
+          privateStore: purge.privateStore ?? (privateStore as PrivateMemoryStore),
+          learning: purge.learning ?? (learning as LearningStore | undefined),
+          skills: purge.skills ?? (skills as SkillStore | undefined),
+          skillsRoot: skillsRoot ?? purge.skillsRoot,
+        }
+      : db
+        ? {
+            db,
+            privateStore: privateStore as PrivateMemoryStore,
+            learning: learning as LearningStore | undefined,
+            skills: skills as SkillStore | undefined,
+            skillsRoot,
+          }
+        : undefined
+    if (!purgeDeps) throw new Error('Purge unavailable')
+    const query = action.query.trim()
+    if (query.length === 0 || query.length > 200) throw new Error('Invalid purge query')
+    const summary = purgeByContentScan(purgeDeps, resolvedScope, query, nowMs)
+    return { purgedContent: summary }
   }
   if (action.type === 'backup.export') {
     if (!backup) throw new Error('Backup unavailable')

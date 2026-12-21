@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto'
+import { lstatSync, readdirSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
 import { scrubOperationalLogs } from '../diagnostics/logger.js'
 import { removePublishedSkill, removeStagedSkillFiles } from '../skills/publisher.js'
 import type { SqliteDb } from './db.js'
+import { isSafeOwnerFileStat } from './fs-guard.js'
 import type { LearningStore } from './learning-store.js'
 import type { PrivateMemoryStore } from './private-memory.js'
 import { isValidScope } from './scope.js'
@@ -82,6 +85,76 @@ export function setLastPurgeAt(db: SqliteDb, nowMs: number): void {
      ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
     [String(nowMs)],
   )
+}
+
+export type OutdatedArtifact = {
+  kind: 'snapshot' | 'backup'
+  name: string
+  mtimeMs: number
+}
+
+function isOutdatedSnapshotName(name: string): boolean {
+  return /^novera\.db\.(?:v\d+|pre-restore)\..+\.db$/.test(name)
+}
+
+export function listOutdatedArtifacts(dataDir: string, lastPurgeAt: number): OutdatedArtifact[] {
+  if (!Number.isFinite(lastPurgeAt) || lastPurgeAt <= 0) return []
+  const artifacts: OutdatedArtifact[] = []
+  const scan = (dir: string, kind: OutdatedArtifact['kind'], matches: (name: string) => boolean): void => {
+    let entries: string[]
+    try {
+      entries = readdirSync(dir)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      throw error
+    }
+    for (const name of entries) {
+      if (!matches(name)) continue
+      const file = join(dir, name)
+      let stat
+      try {
+        stat = lstatSync(file)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+        throw error
+      }
+      if (!isSafeOwnerFileStat(stat)) continue
+      if (stat.mtimeMs < lastPurgeAt) artifacts.push({ kind, name, mtimeMs: stat.mtimeMs })
+    }
+  }
+
+  scan(dataDir, 'snapshot', isOutdatedSnapshotName)
+  const backupsDir = join(dataDir, 'backups')
+  let backupsStat
+  try {
+    backupsStat = lstatSync(backupsDir)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    backupsStat = undefined
+  }
+  if (backupsStat?.isDirectory() && !backupsStat.isSymbolicLink()) {
+    scan(backupsDir, 'backup', (name) => name.endsWith('.zip'))
+  }
+  artifacts.sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name))
+  return artifacts
+}
+
+export function purgeOutdatedArtifacts(dataDir: string, lastPurgeAt: number): { deleted: string[] } {
+  const artifacts = listOutdatedArtifacts(dataDir, lastPurgeAt)
+  const deleted: string[] = []
+  for (const artifact of artifacts) {
+    const relative = artifact.kind === 'backup' ? `backups/${artifact.name}` : artifact.name
+    const file = join(dataDir, relative)
+    try {
+      const stat = lstatSync(file)
+      if (!isSafeOwnerFileStat(stat) || stat.mtimeMs >= lastPurgeAt) continue
+      unlinkSync(file)
+      deleted.push(relative)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+  return { deleted }
 }
 
 export type PurgeSummary = {

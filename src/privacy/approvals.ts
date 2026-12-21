@@ -3,6 +3,7 @@ import type { SanitizedCheckpointDraft } from '../continuity/checkpoint.js'
 import type { InstalledSkillRef, ValidatedSkillDraft } from '../skills/validator.js'
 import type { BackupStore, RestoreResult } from '../storage/backup-store.js'
 import type { CheckpointRecord, ContinuityStore, ImportCursorRecord } from '../storage/continuity-store.js'
+import type { SqliteDb } from '../storage/db.js'
 import type { DisclosureGrant, GrantStore } from '../storage/grants.js'
 import type {
   LearningSettings,
@@ -11,6 +12,7 @@ import type {
 import type { MetricsStore } from '../storage/metrics-store.js'
 import type { PrivateMemoryItem, PrivateMemoryStore } from '../storage/private-memory.js'
 import type { ProjectScopeSummary, RelinkResult } from '../storage/project-relink.js'
+import type { PurgeDeps } from '../storage/purge.js'
 import type {
   SkillCompanionRecord,
   SkillRecord,
@@ -116,6 +118,10 @@ export function createApprovalService(deps: {
   skills?: SkillStore
   metrics?: MetricsStore
   skillsRootDir?: () => string
+  skillsRoot?: string
+  dataDir?: string
+  db?: SqliteDb
+  purge?: PurgeDeps
   getInstalledManualSkills?: () => readonly InstalledSkillRef[]
   listProjects?: (currentScopeId: string) => ProjectScopeSummary[]
   relinkScope?: (input: { fromScopeId: string; toScopeId: string; toWorktree: string; nowMs?: number }) => RelinkResult | undefined
@@ -226,6 +232,9 @@ export function createApprovalService(deps: {
         grants: deps.grants,
         backup: deps.backup,
         listProjects: deps.listProjects,
+        dataDir: deps.dataDir,
+        db: deps.db,
+        purge: deps.purge,
         resolvedScope,
         projectScope,
         action,
@@ -403,6 +412,10 @@ export function createApprovalService(deps: {
           backup: deps.backup,
           learning: deps.learning,
           skills: deps.skills,
+          db: deps.db,
+          dataDir: deps.dataDir,
+          skillsRoot: deps.skillsRoot,
+          purge: deps.purge,
           relinkScope: deps.relinkScope,
           worktree: deps.worktree,
           resolvedScope: plan.resolvedScope,

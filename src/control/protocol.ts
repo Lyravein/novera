@@ -75,6 +75,15 @@ const PreviewAction = z.discriminatedUnion('type', [
     sourceScopeId: z.uuidv4(),
   }),
   z.strictObject({
+    type: z.literal('purge.artifacts'),
+    scopeKind: z.literal('project'),
+  }),
+  z.strictObject({
+    type: z.literal('purge.content'),
+    scopeKind: z.literal('project'),
+    query: z.string().trim().min(1).max(200),
+  }),
+  z.strictObject({
     type: z.literal('checkpoint.save'),
     scopeKind: z.literal('project'),
     sessionId: z.string().min(1).max(128).optional(),

@@ -99,6 +99,9 @@ export function formatDoctorSummary(
   if (result.eventStream === 'dead') extras.push('; event stream dead')
   if (result.abnormalExit === true) extras.push('; prior abnormal exit')
   if (result.walPending === true) extras.push('; WAL cleanup pending')
+  if (result.outdatedArtifactsCount && result.outdatedArtifactsCount > 0) {
+    extras.push(`; outdated artifacts (${result.outdatedArtifactsCount})`)
+  }
   if (result.lastDegradedCode) extras.push(`; last error: ${result.lastDegradedCode}`)
   return base + extras.join('')
 }

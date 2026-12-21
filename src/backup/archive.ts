@@ -326,7 +326,7 @@ export function stageRestoreArchive(
   let skippedFiltered = 0
 
   for (const rec of records) {
-    if (backupStore.hasExcludedSource(scope, rec.fact, rec.sources)) {
+    if (backupStore.hasExcludedSource(scope, rec.fact, rec.sources, rec.body)) {
       skippedExcluded++
       continue
     }
