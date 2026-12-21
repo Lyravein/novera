@@ -10,6 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-16-novera-0-1x-design.md` (Sections 2, 3, 5.1, 5.2, 5.3, 5.4 `0.1.3-alpha.1b`, 5.5, and 6)
 **Prerequisite:** `docs/superpowers/plans/2026-12-16-013-alpha-1a-visibility-and-guardrails.md` (Tasks 1-7 merged; `SqliteDb`, `novera_meta`, `runWithMaintenanceTimeout`, and `scrubOperationalLogs` exist).
+**Status:** Tasks 1-4 implemented and committed on main (d6ce38a, d3c3e85, 7d24302, db76f48); Tasks 5-6 remain. Follow-ups noted: wire openStorage() db/purge handler into src/server.ts for server-side purge.content commits, keep or bump OpenCode 2.5.1 pins (tests/health/run.py verified passing against v2.6.4 locally).
 
 ## Global Constraints
 
@@ -46,7 +47,7 @@
   - `src/storage/schema.ts`: `PURGE_SCHEMA_V9` creating `restore_exclusions(scope TEXT NOT NULL, content_sha256 TEXT NOT NULL, fact TEXT, purged_at INTEGER NOT NULL, PRIMARY KEY(scope, content_sha256)) STRICT`, `V9_SCHEMA_OBJECTS`, and `MIGRATIONS` length `9`.
   - `src/storage/index.ts`: `export function pruneSnapshots(dbFile: string, opts?: { keepPerPrefix?: number }): { removedSnapshots: number; removedPartials: number }` (prunes older `novera.db.v*.db` and `novera.db.pre-restore.*.db` files keeping the newest `keepPerPrefix = 2` per prefix, and removes stale `*.partial` files in `dirname(dbFile)` and `backups/`).
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/health/snapshots-v9.test.js` verifying:
 1. Applying Migration v9 creates `restore_exclusions` (`STRICT`) and passes `checkSchema()` column/PK inspection.
@@ -117,12 +118,12 @@ test('migration v9 adds restore_exclusions and pruneSnapshots keeps bounded snap
 })
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npm run build && node --test tests/health/snapshots-v9.test.js`
 Expected: FAIL (`MIGRATIONS.length` is 8, `pruneSnapshots` not exported).
 
-- [ ] **Step 3: Implement Migration v9, update `checkSchema()`, and add `pruneSnapshots()`**
+- [x] **Step 3: Implement Migration v9, update `checkSchema()`, and add `pruneSnapshots()`**
 
 1. In `src/storage/schema.ts`, add `PURGE_SCHEMA_V9`:
    ```sql
@@ -140,12 +141,12 @@ Expected: FAIL (`MIGRATIONS.length` is 8, `pruneSnapshots` not exported).
    - Export `pruneSnapshots(dbFile, opts?)` sorting regular non-symlink owner files matching `novera.db.v\d+\..+\.db$` and `novera.db.pre-restore\..+\.db$` by `mtimeMs` descending, unlinking entries past `keepPerPrefix` (default `2`), and unlinking any `*.partial` regular files in `dirname(dbFile)` and `join(dirname(dbFile), 'backups')`. Call `pruneSnapshots(file)` after successful migration inside `openStorage()` and after `preRestoreSnapshot()`.
 3. Update `tests/health/run.py` target `PRAGMA user_version` assertions to `9` and `novera_migrations` `[1..9]`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `npm run build && node --test tests/health/snapshots-v9.test.js tests/health/schema-v8.test.js`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/storage/schema.ts src/storage/index.ts tests/health/run.py tests/health/snapshots-v9.test.js
@@ -176,7 +177,7 @@ git commit -m "feat(alpha1b): add v9 restore_exclusions migration and bounded sn
   - `src/storage/private-memory.ts`: `edit(scope, fact, body, nowMs?, opts?: { redactPrevious?: boolean })` (defaults `redactPrevious: true` so old `active=0` body rows are deleted/scrubbed instead of persisting in DB); `forget()` scrubs all `memories` revisions and calls `purgeFtsShadowTables` + `tryTruncateWal` when wired or via purge helper.
   - `src/storage/memory.ts`: `prepare()` deletes obsolete inactive `memories` rows (`active=0`) for a superseded `fact` once `evidence` on the superseded row is pruned/reassigned so old verified strings do not linger indefinitely.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/health/purge-sqlite.test.js` testing on a file-backed `node:sqlite` WAL database:
 1. `privateStore.edit(scope, fact, 'Redacted note', nowMs)` removes the previous `CANARY_BEFORE_EDIT` body from all rows (`active=0` and `active=1`) in `memories` and from `memory_fts_content`.
@@ -253,12 +254,12 @@ test('edit redacts prior revisions, FTS5 purge clears shadow tables, and locked 
 })
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npm run build && node --test tests/health/purge-sqlite.test.js`
 Expected: FAIL (`src/storage/purge.ts` missing; `edit()` still keeps `CANARY_EDIT_SECRET_1` as `active=0` row).
 
-- [ ] **Step 3: Implement `src/storage/purge.ts` hygiene primitives and fix `edit()` / `memory.ts`**
+- [x] **Step 3: Implement `src/storage/purge.ts` hygiene primitives and fix `edit()` / `memory.ts`**
 
 1. Create `src/storage/purge.ts` accepting `SqliteDb`:
    - `normalizeBodyHash(body)`: SHA-256 hex of `body.trim().replace(/\s+/g, ' ')`.
@@ -271,12 +272,12 @@ Expected: FAIL (`src/storage/purge.ts` missing; `edit()` still keeps `CANARY_EDI
    - When `prepare()` supersedes an older revision for a verified `fact`, migrate its `evidence` rows or prune obsolete `active=0` rows if no longer needed (note: keep `evidence` attached to the active row when superseding verified observations so `restore` provenance stays intact while obsolete inactive bodies are deleted).
 4. Add `src/storage/purge.ts` to `docs/ARCHITECTURE.md`.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `npm run build && node --test tests/health/purge-sqlite.test.js tests/health/privacy.test.js`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/storage/purge.ts src/storage/private-memory.ts src/storage/memory.ts docs/ARCHITECTURE.md tests/health/purge-sqlite.test.js
@@ -301,7 +302,7 @@ git commit -m "feat(alpha1b): add SQLite/FTS5/WAL purge hygiene and inactive-rev
   - `src/storage/purge.ts`: `export function purgeByFactId(deps: PurgeDeps, scope: string, fact: string, nowMs?: number): PurgeSummary`
   - `src/storage/purge.ts`: `export function purgeByContentScan(deps: PurgeDeps, scope: string, needle: string, nowMs?: number): PurgeSummary`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/health/purge-scope.test.js` seeding a synthetic canary (`PURGE_CANARY_99`) across:
 - `memories` (explicit memory),
@@ -407,12 +408,12 @@ test('purgeByFactId and purgeByContentScan leave zero canary bytes across DB, sk
 })
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npm run build && node --test tests/health/purge-scope.test.js`
 Expected: FAIL (`purgeByFactId` / `purgeByContentScan` / `removeStagedSkillFiles` not exported).
 
-- [ ] **Step 3: Implement `purgeByFactId`, `purgeByContentScan`, and `removeStagedSkillFiles`**
+- [x] **Step 3: Implement `purgeByFactId`, `purgeByContentScan`, and `removeStagedSkillFiles`**
 
 1. In `src/skills/publisher.ts`: add `removeStagedSkillFiles(skillsRoot, scope, skillId?)` removing matching `<skillId>-v*.md` (or all `.md` in `skills/staging/<scope>` when `skillId` omitted and `removePublishedSkill` for learned files).
 2. In `src/storage/purge.ts`:
@@ -428,12 +429,12 @@ Expected: FAIL (`purgeByFactId` / `purgeByContentScan` / `removeStagedSkillFiles
      - Delete matching `memories` (all revisions via `forget` + `restore_exclusions`), delete matching `checkpoints`, `episodes`, `learning_jobs`, delete/invalidate matching `procedures` + `procedure_evidence`, delete matching `skill_versions` / `skills` and remove disk files in `skills/learned` and `skills/staging`, scrub operational logs (`scrubOperationalLogs(needle)`), set `last_purge_at`, rebuild FTS5, and `tryTruncateWal`.
 3. Wire `commitMemoryAction` `'forget'` (`src/privacy/memory-actions.ts`) to invoke `purgeByFactId` when purge dependencies are supplied.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `npm run build && node --test tests/health/purge-scope.test.js tests/health/purge-sqlite.test.js tests/health/skills.test.js`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/storage/purge.ts src/skills/publisher.ts src/privacy/memory-actions.ts tests/health/purge-scope.test.js
@@ -464,7 +465,7 @@ git commit -m "feat(alpha1b): add unified forget-by-ID and content-scan purge ac
   - `src/storage/purge.ts`: `export function purgeOutdatedArtifacts(dataDir: string, lastPurgeAt: number): { deleted: string[] }`
   - `src/control/protocol.ts` & `src/privacy/memory-actions.ts`: `purge.artifacts` and `purge.content` preview/commit actions.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/health/restore-exclusions.test.js` testing:
 1. Exporting a memory to ZIP, then purging that memory (`purgeByFactId`), records its normalized `sha256` in `restore_exclusions` and updates `last_purge_at`.
@@ -559,12 +560,12 @@ test('restore_exclusions blocks purged text on restore while allowing fresh reme
 })
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npm run build && node --test tests/health/restore-exclusions.test.js`
 Expected: FAIL (`listOutdatedArtifacts` not exported, `skippedExcluded` is 0 on content hash, `purge.artifacts` rejected by schema).
 
-- [ ] **Step 3: Implement restore-exclusion check, timestamp artifact detector, and consented `purge.artifacts` / `purge.content` actions**
+- [x] **Step 3: Implement restore-exclusion check, timestamp artifact detector, and consented `purge.artifacts` / `purge.content` actions**
 
 1. In `src/storage/backup-store.ts` and `src/backup/archive.ts`:
    - Update `hasExcludedSource(scope, fact, sources, body?)`: when `body` is supplied, also query `SELECT 1 FROM restore_exclusions WHERE scope=? AND content_sha256=?` with `normalizeBodyHash(body)`. Pass `rec.body` in both `stageRestoreArchive` (`archive.ts:329`) and `applyRestore` (`backup-store.ts:188`).
@@ -575,12 +576,12 @@ Expected: FAIL (`listOutdatedArtifacts` not exported, `skippedExcluded` is 0 on 
    - Add `purge.artifacts` (`{ type: 'purge.artifacts', scopeKind: 'project' }`) and `purge.content` (`{ type: 'purge.content', scopeKind: 'project', query: string }`) to `PreviewAction` and `previewMemoryAction` / `commitMemoryAction`.
    - Surface `outdatedArtifactsCount` in `doctorSummary()` (omitted when 0 so healthy `server.test.js` / `run.py` contracts stay unchanged), `formatDoctorSummary()`, and `buildSanitizedDoctorReport()`.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `npm run build && node --test tests/health/restore-exclusions.test.js tests/health/privacy.test.js tests/health/backup.test.js tests/health/server.test.js`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/storage/backup-store.ts src/backup/archive.ts src/storage/purge.ts src/control/protocol.ts src/privacy/memory-actions.ts src/privacy/approvals.ts src/diagnostics/platform.ts src/diagnostics/report.ts src/server.ts tests/health/restore-exclusions.test.js
