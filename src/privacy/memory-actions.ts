@@ -4,6 +4,7 @@ import {
   stageRestoreArchive,
 } from '../backup/archive.js'
 import type { BackupStore, RestoreMode, RestoreResult } from '../storage/backup-store.js'
+import type { SqliteDb } from '../storage/db.js'
 import type {
   CreateGrantInput,
   DataClass,
@@ -14,6 +15,7 @@ import type {
 import type { LearningStore } from '../storage/learning-store.js'
 import type { MemoryKind, PrivateMemoryItem, PrivateMemoryStore } from '../storage/private-memory.js'
 import type { ProjectScopeSummary, RelinkResult } from '../storage/project-relink.js'
+import { purgeByFactId, type PurgeDeps } from '../storage/purge.js'
 import type { SkillStore } from '../storage/skill-store.js'
 import { validateDestination, validateMemoryBody } from './filter.js'
 
@@ -184,6 +186,9 @@ export function commitMemoryAction(deps: {
   backup?: BackupStore
   learning?: Pick<LearningStore, 'onScopeForget'>
   skills?: Pick<SkillStore, 'onScopeForget'>
+  db?: SqliteDb
+  skillsRoot?: string
+  purge?: PurgeDeps
   relinkScope?: (input: { fromScopeId: string; toScopeId: string; toWorktree: string; nowMs?: number }) => RelinkResult | undefined
   worktree?: string
   resolvedScope: string
@@ -226,6 +231,27 @@ export function commitMemoryAction(deps: {
     return { item }
   }
   if (action.type === 'forget') {
+    const purgeDeps: PurgeDeps | undefined = deps.purge
+      ? {
+          ...deps.purge,
+          privateStore: deps.purge.privateStore ?? (privateStore as PrivateMemoryStore),
+          learning: deps.purge.learning ?? (learning as LearningStore | undefined),
+          skills: deps.purge.skills ?? (skills as SkillStore | undefined),
+        }
+      : deps.db
+        ? {
+            db: deps.db,
+            privateStore: privateStore as PrivateMemoryStore,
+            learning: learning as LearningStore | undefined,
+            skills: skills as SkillStore | undefined,
+            skillsRoot: deps.skillsRoot,
+          }
+        : undefined
+    if (purgeDeps) {
+      const summary = purgeByFactId(purgeDeps, resolvedScope, action.fact, nowMs)
+      if (summary.deletedMemories === 0) return null
+      return { forgotten: true, reloadSkills: Boolean(skills) }
+    }
     const forgotten = privateStore.forget(resolvedScope, action.fact)
     if (!forgotten) return null
     learning?.onScopeForget(resolvedScope, nowMs)

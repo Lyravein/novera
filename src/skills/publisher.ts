@@ -90,6 +90,54 @@ export function removePublishedSkill(skillsRoot: string, scope: string, skillId:
   rmSync(skillDir, { recursive: true, force: true })
 }
 
+function isRealDir(dirPath: string): boolean {
+  try {
+    const stat = lstatSync(dirPath)
+    return !stat.isSymbolicLink() && stat.isDirectory()
+  } catch {
+    return false
+  }
+}
+
+export function removeStagedSkillFiles(skillsRoot: string, scope: string, skillId?: string): number {
+  if (!isValidScope(scope)) return 0
+  if (skillId !== undefined && !SKILL_ID_RE.test(skillId)) return 0
+  const stagingRoot = join(skillsRoot, 'staging')
+  if (!isRealDir(skillsRoot) || !isRealDir(stagingRoot)) return 0
+  const scopeDir = join(stagingRoot, scope)
+  if (!isRealDir(scopeDir)) return 0
+
+  let entries: string[]
+  try {
+    entries = readdirSync(scopeDir)
+  } catch {
+    return 0
+  }
+  const draftName = skillId === undefined
+    ? undefined
+    : new RegExp(`^${skillId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-v\\d+\\.md$`)
+  let removed = 0
+  for (const name of entries) {
+    if (!name.endsWith('.md')) continue
+    if (draftName && !draftName.test(name)) continue
+    const filePath = join(scopeDir, name)
+    let stat
+    try {
+      stat = lstatSync(filePath)
+    } catch {
+      continue
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) continue
+    try {
+      rmSync(filePath, { force: true })
+      removed++
+    } catch {
+      // Ignore ENOENT races; vanished files need no reporting.
+    }
+  }
+  return removed
+}
+
 /**
  * Reconcile disk directories with SQLite authoritative active skills,
  * cleaning partial writes, removing disabled skills, and repairing mismatches.
