@@ -381,9 +381,9 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
             stop(tui)
             with closing(sqlite3.connect(db)) as connection:
                 assert connection.execute('PRAGMA journal_mode').fetchone() == ('wal',)
-                assert connection.execute('PRAGMA user_version').fetchone() == (8,)
+                assert connection.execute('PRAGMA user_version').fetchone() == (9,)
                 rows = connection.execute('SELECT * FROM novera_migrations').fetchall()
-                assert [row[0] for row in rows] == [1, 2, 3, 4, 5, 6, 7, 8]
+                assert [row[0] for row in rows] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
                 assert connection.execute(
                     'SELECT evolution_mode FROM skill_settings',
                 ).fetchone() == ('semi-automatic',)
@@ -448,8 +448,8 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                 assert copy.execute('PRAGMA user_version').fetchone() == (1,)
                 assert copy.execute('SELECT * FROM novera_migrations').fetchall() == [(1,123)]
             with closing(sqlite3.connect(db)) as upgraded:
-                assert upgraded.execute('PRAGMA user_version').fetchone() == (8,)
-            print('PASS: recoverable pre-upgrade v1->v8 snapshot including committed WAL data')
+                assert upgraded.execute('PRAGMA user_version').fetchone() == (9,)
+            print('PASS: recoverable pre-upgrade v1->v9 snapshot including committed WAL data')
             db.unlink()
             for extra in db.parent.glob('novera.db*'):
                 extra.unlink()
@@ -490,8 +490,8 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                 assert copy2.execute('PRAGMA user_version').fetchone() == (2,)
                 assert copy2.execute('SELECT * FROM novera_migrations').fetchall() == [(1, 123), (2, 456)]
             with closing(sqlite3.connect(db)) as upgraded2:
-                assert upgraded2.execute('PRAGMA user_version').fetchone() == (8,)
-            print('PASS: recoverable pre-upgrade v2->v8 snapshot')
+                assert upgraded2.execute('PRAGMA user_version').fetchone() == (9,)
+            print('PASS: recoverable pre-upgrade v2->v9 snapshot')
             server = launch(log)
             assert doctor(project) == expected
             stop(server)
@@ -546,10 +546,10 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                 assert copy3.execute('PRAGMA user_version').fetchone() == (3,)
                 assert copy3.execute('SELECT * FROM novera_migrations').fetchall() == [(1, 123), (2, 456), (3, 789)]
             with closing(sqlite3.connect(db)) as upgraded3:
-                assert upgraded3.execute('PRAGMA user_version').fetchone() == (8,)
+                assert upgraded3.execute('PRAGMA user_version').fetchone() == (9,)
                 tables = {r[0] for r in upgraded3.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall()}
                 assert {'checkpoints', 'import_cursors', 'import_seen_sessions'}.issubset(tables)
-            print('PASS: recoverable pre-upgrade v3->v8 snapshot')
+            print('PASS: recoverable pre-upgrade v3->v9 snapshot')
             # Test v4 -> v5 upgrade snapshot
             for extra in db.parent.glob('novera.db*'):
                 extra.unlink()
@@ -619,10 +619,10 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                 assert copy4.execute('PRAGMA user_version').fetchone() == (4,)
                 assert copy4.execute('SELECT * FROM novera_migrations').fetchall() == [(1, 123), (2, 456), (3, 789), (4, 999)]
             with closing(sqlite3.connect(db)) as upgraded4:
-                assert upgraded4.execute('PRAGMA user_version').fetchone() == (8,)
+                assert upgraded4.execute('PRAGMA user_version').fetchone() == (9,)
                 tables5 = {r[0] for r in upgraded4.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall()}
                 assert {'learning_settings', 'episodes', 'procedures', 'procedure_evidence', 'learning_jobs', 'proactive_notices'}.issubset(tables5)
-            print('PASS: recoverable pre-upgrade v4->v8 snapshot')
+            print('PASS: recoverable pre-upgrade v4->v9 snapshot')
             # Test v5 -> v6 upgrade snapshot
             for extra in db.parent.glob('novera.db*'):
                 extra.unlink()
@@ -731,10 +731,10 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                 assert copy5.execute('PRAGMA user_version').fetchone() == (5,)
                 assert copy5.execute('SELECT * FROM novera_migrations').fetchall() == [(1, 123), (2, 456), (3, 789), (4, 999), (5, 1111)]
             with closing(sqlite3.connect(db)) as upgraded5:
-                assert upgraded5.execute('PRAGMA user_version').fetchone() == (8,)
+                assert upgraded5.execute('PRAGMA user_version').fetchone() == (9,)
                 tables6 = {r[0] for r in upgraded5.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall()}
                 assert {'skill_settings', 'skills', 'skill_versions', 'skill_evaluations', 'skill_companions'}.issubset(tables6)
-            print('PASS: recoverable pre-upgrade v5->v8 snapshot')
+            print('PASS: recoverable pre-upgrade v5->v9 snapshot')
             # Test v6 -> v7 upgrade snapshot
             for extra in db.parent.glob('novera.db*'):
                 extra.unlink()
@@ -873,11 +873,11 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                 assert copy6.execute('PRAGMA user_version').fetchone() == (6,)
                 assert copy6.execute('SELECT * FROM novera_migrations').fetchall() == [(1, 123), (2, 456), (3, 789), (4, 999), (5, 1111), (6, 2222)]
             with closing(sqlite3.connect(db)) as upgraded6:
-                assert upgraded6.execute('PRAGMA user_version').fetchone() == (8,)
+                assert upgraded6.execute('PRAGMA user_version').fetchone() == (9,)
                 tables7 = {r[0] for r in upgraded6.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall()}
                 assert {'retrieval_metrics', 'novera_meta', 'scheduler_leases'}.issubset(tables7)
-            print('PASS: recoverable pre-upgrade v6->v8 snapshot')
-            # Test v7 -> v8 upgrade snapshot + explicit automatic skill_settings backfill
+            print('PASS: recoverable pre-upgrade v6->v9 snapshot')
+            # Test v7 -> v9 upgrade snapshot + explicit automatic skill_settings backfill
             for extra in db.parent.glob('novera.db*'):
                 extra.unlink()
             db.touch(mode=0o600)
@@ -1030,13 +1030,13 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                     (1, 123), (2, 456), (3, 789), (4, 999), (5, 1111), (6, 2222), (7, 3333)
                 ]
             with closing(sqlite3.connect(db)) as upgraded7:
-                assert upgraded7.execute('PRAGMA user_version').fetchone() == (8,)
+                assert upgraded7.execute('PRAGMA user_version').fetchone() == (9,)
                 tables8 = {r[0] for r in upgraded7.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall()}
                 assert {'novera_meta', 'scheduler_leases'}.issubset(tables8)
                 assert upgraded7.execute(
                     "SELECT evolution_mode FROM skill_settings WHERE scope='11111111-1111-4111-8111-111111111111'"
                 ).fetchone() == ('automatic',)
-            print('PASS: recoverable pre-upgrade v7->v8 snapshot and explicit skill_settings backfill')
+            print('PASS: recoverable pre-upgrade v7->v9 snapshot and explicit skill_settings backfill')
             if 'model' in trace.read_text():
                 raise AssertionError('Unexpected model context hook')
             print('PASS: location reload and zero model context callbacks')

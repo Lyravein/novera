@@ -41,7 +41,7 @@ test('migration v8 backfills explicit automatic skill_settings, checkSchema insp
   db.run("INSERT INTO skill_settings(scope, evolution_mode, updated_at) VALUES(?, 'manual', 1000)", [projB])
 
   // Apply v8
-  assert.equal(MIGRATIONS.length, 8)
+  assert.ok(MIGRATIONS.length >= 8)
   db.exec(MIGRATIONS[7])
   db.run('INSERT INTO novera_migrations VALUES(8, 2000)')
   db.exec('PRAGMA user_version=8')

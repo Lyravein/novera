@@ -167,6 +167,15 @@ INSERT OR IGNORE INTO skill_settings(scope, evolution_mode, updated_at)
 INSERT OR IGNORE INTO skill_settings(scope, evolution_mode, updated_at)
   SELECT DISTINCT scope, 'automatic', unixepoch() * 1000 FROM skills;`
 
+export const PURGE_SCHEMA_V9 = `
+CREATE TABLE restore_exclusions(
+  scope TEXT NOT NULL,
+  content_sha256 TEXT NOT NULL,
+  fact TEXT,
+  purged_at INTEGER NOT NULL,
+  PRIMARY KEY(scope, content_sha256)
+) STRICT;`
+
 export const MIGRATIONS = [
   V1_MIGRATIONS_SQL,
   MEMORY_SCHEMA_V2,
@@ -176,6 +185,7 @@ export const MIGRATIONS = [
   SKILL_SCHEMA_V6,
   METRICS_SCHEMA_V7,
   META_AND_LEASES_SCHEMA_V8,
+  PURGE_SCHEMA_V9,
 ] as const
 
 export const V2_SCHEMA_OBJECTS = [
@@ -242,4 +252,9 @@ export const V8_SCHEMA_OBJECTS = [
   ...V7_SCHEMA_OBJECTS,
   'novera_meta',
   'scheduler_leases',
+] as const
+
+export const V9_SCHEMA_OBJECTS = [
+  ...V8_SCHEMA_OBJECTS,
+  'restore_exclusions',
 ] as const

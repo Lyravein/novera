@@ -1,4 +1,4 @@
-import { closeSync, fsyncSync, lstatSync, openSync, renameSync, rmSync } from 'node:fs'
+import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, renameSync, rmSync, unlinkSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { createBackupStore } from './backup-store.js'
 import { logDiagnostic } from '../diagnostics/logger.js'
@@ -23,6 +23,7 @@ import {
   V6_SCHEMA_OBJECTS,
   V7_SCHEMA_OBJECTS,
   V8_SCHEMA_OBJECTS,
+  V9_SCHEMA_OBJECTS,
 } from './schema.js'
 import { wrapBunDatabase, type SqliteDb } from './db.js'
 import { createLeaseStore } from './lease-store.js'
@@ -91,6 +92,20 @@ function hasColumns(db: DbLike, table: string, required: readonly string[]): boo
   }
 }
 
+function hasPrimaryKey(db: DbLike, table: string, required: readonly string[]): boolean {
+  const statement = queryStmt(db, `PRAGMA table_info(${table})`)
+  try {
+    const rows = statement.all() as Array<{ name?: unknown; pk?: unknown }>
+    const columns = rows
+      .filter((r) => Number(r.pk) > 0)
+      .sort((a, b) => Number(a.pk) - Number(b.pk))
+      .map((r) => String(r.name ?? ''))
+    return columns.length === required.length && required.every((col, i) => columns[i] === col)
+  } finally {
+    statement.finalize?.()
+  }
+}
+
 function normalizeSql(sql: string): string {
   return sql
     .toLowerCase()
@@ -107,6 +122,18 @@ function hasCheckClauses(db: DbLike, table: string, clauses: readonly string[]):
     if (!row || typeof row.sql !== 'string') return false
     const normalized = normalizeSql(row.sql)
     return clauses.every((clause) => normalized.includes(clause))
+  } finally {
+    statement.finalize?.()
+  }
+}
+
+function isStrictTable(db: DbLike, table: string): boolean {
+  // PRAGMA table_list (SQLite 3.37+) reports the STRICT flag structurally, so a
+  // column or default containing the word "strict" cannot fake a match.
+  const statement = queryStmt(db, `PRAGMA table_list('${table.replace(/'/g, "''")}')`)
+  try {
+    const rows = statement.all() as Array<{ name?: unknown; strict?: unknown }>
+    return rows.some((r) => String(r.name ?? '') === table && Number(r.strict) === 1)
   } finally {
     statement.finalize?.()
   }
@@ -130,6 +157,7 @@ export function checkSchema(db: DbLike): Finding {
   if (version === 6 && !checkObjects(db, V6_SCHEMA_OBJECTS)) return 'invalid schema'
   if (version === 7 && !checkObjects(db, V7_SCHEMA_OBJECTS)) return 'invalid schema'
   if (version === 8 && !checkObjects(db, V8_SCHEMA_OBJECTS)) return 'invalid schema'
+  if (version === 9 && !checkObjects(db, V9_SCHEMA_OBJECTS)) return 'invalid schema'
 
   if (version >= 2) {
     if (!hasColumns(db, 'memories', ['id', 'scope', 'fact', 'revision', 'body', 'active'])) return 'invalid schema'
@@ -169,7 +197,77 @@ export function checkSchema(db: DbLike): Finding {
     if (!hasColumns(db, 'novera_meta', ['key', 'value'])) return 'invalid schema'
     if (!hasColumns(db, 'scheduler_leases', ['scope', 'owner', 'expires_at', 'updated_at'])) return 'invalid schema'
   }
+  if (version >= 9) {
+    if (!hasColumns(db, 'restore_exclusions', ['scope', 'content_sha256', 'fact', 'purged_at'])) return 'invalid schema'
+    if (!hasPrimaryKey(db, 'restore_exclusions', ['scope', 'content_sha256'])) return 'invalid schema'
+    if (!isStrictTable(db, 'restore_exclusions')) return 'invalid schema'
+  }
   return 'ok'
+}
+
+export function pruneSnapshots(
+  dbFile: string,
+  opts: { keepPerPrefix?: number } = {},
+): { removedSnapshots: number; removedPartials: number } {
+  const keep = Number.isInteger(opts.keepPerPrefix) && (opts.keepPerPrefix as number) >= 0
+    ? opts.keepPerPrefix as number
+    : 2
+  const dir = dirname(dbFile)
+  const escaped = basename(dbFile).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const patterns = [
+    new RegExp(`^${escaped}\\.v\\d+\\..+\\.db$`),
+    new RegExp(`^${escaped}\\.pre-restore\\..+\\.db$`),
+  ]
+  const groups: Array<Array<{ file: string; mtimeMs: number }>> = patterns.map(() => [])
+  let removedSnapshots = 0
+  let removedPartials = 0
+
+  const unlink = (file: string, onRemoved: () => void) => {
+    try {
+      unlinkSync(file)
+      onRemoved()
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+
+  for (const entry of readdirSync(dir)) {
+    const file = join(dir, entry)
+    const stat = lstatSync(file, { throwIfNoEntry: false })
+    if (!stat || !stat.isFile()) continue
+    if (entry.endsWith('.partial')) {
+      unlink(file, () => removedPartials++)
+      continue
+    }
+    const index = patterns.findIndex((pattern) => pattern.test(entry))
+    if (index >= 0) groups[index].push({ file, mtimeMs: stat.mtimeMs })
+  }
+
+  for (const group of groups) {
+    group.sort((a, b) => b.mtimeMs - a.mtimeMs)
+    for (const { file } of group.slice(keep)) unlink(file, () => removedSnapshots++)
+  }
+
+  const backupsDir = join(dir, 'backups')
+  // lstat, not stat: a symlinked backups/ must not be followed out of dirname(dbFile).
+  const backupsStat = lstatSync(backupsDir, { throwIfNoEntry: false })
+  let backupEntries: string[] = []
+  if (backupsStat?.isDirectory()) {
+    try {
+      backupEntries = readdirSync(backupsDir)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+  for (const entry of backupEntries) {
+    if (!entry.endsWith('.partial')) continue
+    const file = join(backupsDir, entry)
+    const stat = lstatSync(file, { throwIfNoEntry: false })
+    if (!stat || !stat.isFile()) continue
+    unlink(file, () => removedPartials++)
+  }
+
+  return { removedSnapshots, removedPartials }
 }
 
 export function runWithMaintenanceTimeout<T>(db: DbLike, fn: () => T, timeoutMs = 2000): T {
@@ -275,6 +373,13 @@ export async function openStorage() {
     finding = 'database unavailable'
     db = new Database(file, { create: false, readwrite: true })
     finding = initialize(db, version => createSnapshot(Database, file!, `v${version}`, version))
+    if (finding === 'ok' && file) {
+      try {
+        pruneSnapshots(file)
+      } catch (error) {
+        logDiagnostic('storage', 'snapshot_prune_failed', error)
+      }
+    }
   } catch (error) {
     // Only the coarse stage is safe to expose to shared clients.
     logDiagnostic('storage', finding.replace(/\s+/g, '_'), error)
@@ -307,7 +412,15 @@ export async function openStorage() {
     backupStore: activeDb && activeFile && activeDriver
       ? createBackupStore(activeDb, {
           backupsDir: () => backupsDirectory(activeFile),
-          preRestoreSnapshot: () => createSnapshot(activeDriver, activeFile, 'pre-restore', MIGRATIONS.length),
+          preRestoreSnapshot: () => {
+            const snapshot = createSnapshot(activeDriver, activeFile, 'pre-restore', MIGRATIONS.length)
+            try {
+              pruneSnapshots(activeFile)
+            } catch (error) {
+              logDiagnostic('storage', 'snapshot_prune_failed', error)
+            }
+            return snapshot
+          },
         })
       : undefined,
   }
