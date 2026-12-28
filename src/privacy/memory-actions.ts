@@ -17,10 +17,10 @@ import type { MemoryKind, PrivateMemoryItem, PrivateMemoryStore } from '../stora
 import type { ProjectScopeSummary, RelinkResult } from '../storage/project-relink.js'
 import {
   getLastPurgeAt,
-  listOutdatedArtifacts,
+  prepareArtifactPurge,
   purgeByContentScan,
   purgeByFactId,
-  purgeOutdatedArtifacts,
+  tryTruncateWal,
   type PurgeDeps,
   type PurgeSummary,
 } from '../storage/purge.js'
@@ -90,6 +90,7 @@ export function previewMemoryAction(deps: {
       summary: string
       consequences: string
       archiveSha256?: string
+      artifactRevision?: string
     }
   | { ok: false; code: 'unavailable' | 'invalid' | 'rejected' } {
   const { privateStore, grants, backup, listProjects, dataDir, db, purge, resolvedScope, projectScope, action } = deps
@@ -191,10 +192,11 @@ export function previewMemoryAction(deps: {
     if (!dataDir) return { ok: false, code: 'unavailable' }
     const lastPurgeAt = resolveLastPurgeAt({ db, backup, purge })
     if (lastPurgeAt === undefined) return { ok: false, code: 'unavailable' }
-    const artifacts = listOutdatedArtifacts(dataDir, lastPurgeAt)
+    const { artifacts, revision } = prepareArtifactPurge(dataDir, lastPurgeAt)
     return {
       ok: true,
       normalizedAction: action,
+      artifactRevision: revision,
       summary: `Purge ${artifacts.length} outdated local artifacts`,
       consequences: artifacts.length === 0
         ? 'No outdated snapshots or backups found.'
@@ -235,6 +237,7 @@ export function previewMemoryAction(deps: {
 }
 
 export function commitMemoryAction(deps: {
+  afterCommit?: (fn: () => void) => void
   privateStore: Pick<PrivateMemoryStore, 'remember' | 'edit' | 'forget'>
   grants: Pick<GrantStore, 'create' | 'revoke'>
   backup?: BackupStore
@@ -250,6 +253,7 @@ export function commitMemoryAction(deps: {
   scopeKind: ScopeKind
   action: MemoryApprovalAction
   archiveSha256?: string
+  artifactRevision?: string
   nowMs: number
 }): {
   item?: PrivateMemoryItem
@@ -279,6 +283,7 @@ export function commitMemoryAction(deps: {
     scopeKind,
     action,
     archiveSha256,
+    afterCommit = (fn) => fn(),
     nowMs,
   } = deps
 
@@ -289,6 +294,8 @@ export function commitMemoryAction(deps: {
   if (action.type === 'edit') {
     const item = privateStore.edit(resolvedScope, action.fact, action.body, nowMs)
     if (!item) return null
+    const activeDb = db ?? purge?.db
+    if (activeDb) afterCommit(() => tryTruncateWal(activeDb))
     return { item }
   }
   if (action.type === 'forget') {
@@ -309,7 +316,7 @@ export function commitMemoryAction(deps: {
           }
         : undefined
     if (purgeDeps) {
-      const summary = purgeByFactId(purgeDeps, resolvedScope, action.fact, nowMs)
+      const summary = purgeByFactId({ ...purgeDeps, afterCommit }, resolvedScope, action.fact, nowMs)
       if (summary.deletedMemories === 0) return null
       return { forgotten: true, reloadSkills: Boolean(skills) }
     }
@@ -351,8 +358,14 @@ export function commitMemoryAction(deps: {
     if (!dataDir) throw new Error('Artifact purge unavailable')
     const lastPurgeAt = resolveLastPurgeAt({ db, backup, purge })
     if (lastPurgeAt === undefined) throw new Error('Artifact purge unavailable')
-    const { deleted } = purgeOutdatedArtifacts(dataDir, lastPurgeAt)
-    return { purgedArtifacts: { deleted, count: deleted.length } }
+    const batch = prepareArtifactPurge(dataDir, lastPurgeAt)
+    if (batch.revision !== deps.artifactRevision) return null
+    const purgedArtifacts = { deleted: [] as string[], count: 0 }
+    afterCommit(() => {
+      purgedArtifacts.deleted = batch.purge().deleted
+      purgedArtifacts.count = purgedArtifacts.deleted.length
+    })
+    return { purgedArtifacts }
   }
   if (action.type === 'purge.content') {
     const purgeDeps: PurgeDeps | undefined = purge
@@ -375,8 +388,8 @@ export function commitMemoryAction(deps: {
     if (!purgeDeps) throw new Error('Purge unavailable')
     const query = action.query.trim()
     if (query.length === 0 || query.length > 200) throw new Error('Invalid purge query')
-    const summary = purgeByContentScan(purgeDeps, resolvedScope, query, nowMs)
-    return { purgedContent: summary }
+    const summary = purgeByContentScan({ ...purgeDeps, afterCommit }, resolvedScope, query, nowMs)
+    return { purgedContent: summary, reloadSkills: summary.removedSkills > 0 }
   }
   if (action.type === 'backup.export') {
     if (!backup) throw new Error('Backup unavailable')

@@ -391,6 +391,7 @@ export async function openStorage() {
   const activeDriver = DriverRef
   return {
     finding,
+    db: activeDb ? wrapBunDatabase(activeDb) : undefined,
     close,
     memory: activeDb ? scopedMemory(activeDb) : undefined,
     privateStore: activeDb ? createPrivateStore(activeDb) : undefined,

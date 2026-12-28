@@ -135,14 +135,26 @@ export function listOutdatedArtifacts(dataDir: string, lastPurgeAt: number): Out
 }
 
 export function purgeOutdatedArtifacts(dataDir: string, lastPurgeAt: number): { deleted: string[] } {
+  return prepareArtifactPurge(dataDir, lastPurgeAt).purge()
+}
+
+export function prepareArtifactPurge(dataDir: string, lastPurgeAt: number) {
   const artifacts = listOutdatedArtifacts(dataDir, lastPurgeAt)
+  return {
+    artifacts,
+    revision: JSON.stringify([lastPurgeAt, artifacts]),
+    purge: () => deleteListedArtifacts(dataDir, lastPurgeAt, artifacts),
+  }
+}
+
+function deleteListedArtifacts(dataDir: string, lastPurgeAt: number, artifacts: OutdatedArtifact[]) {
   const deleted: string[] = []
   for (const artifact of artifacts) {
     const relative = artifact.kind === 'backup' ? `backups/${artifact.name}` : artifact.name
     const file = join(dataDir, relative)
     try {
       const stat = lstatSync(file)
-      if (!isSafeOwnerFileStat(stat) || stat.mtimeMs >= lastPurgeAt) continue
+      if (!isSafeOwnerFileStat(stat) || stat.mtimeMs !== artifact.mtimeMs || stat.mtimeMs >= lastPurgeAt) continue
       unlinkSync(file)
       deleted.push(relative)
     } catch (error) {

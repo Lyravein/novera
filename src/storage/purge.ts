@@ -2,7 +2,7 @@ import { reconcileRemovedEvidence } from './learning-procedures.js'
 import type { SqliteDb } from './db.js'
 import type { LearningStore } from './learning-store.js'
 import type { PrivateMemoryStore } from './private-memory.js'
-import { removeReconciledSkillFiles } from './purge-content.js'
+import { finishPurge } from './purge-content.js'
 import {
   assertScope,
   forgetFactSql,
@@ -17,6 +17,7 @@ export {
   getLastPurgeAt,
   isWalTruncatePending,
   listOutdatedArtifacts,
+  prepareArtifactPurge,
   normalizeBodyHash,
   purgeFtsShadowTables,
   purgeOutdatedArtifacts,
@@ -44,6 +45,7 @@ export type PurgeDeps = {
   learning?: LearningStore
   skills?: SkillStore
   skillsRoot?: string
+  afterCommit?: (fn: () => void) => void
   scrubLogs?: (needle: string) => number
 }
 
@@ -188,9 +190,7 @@ export function purgeByFactId(
       walPending: false,
     }
   })
-  if (deps.skillsRoot) removeReconciledSkillFiles(deps.skillsRoot, scope, reconciledSkillIds)
-  const { walPending } = tryTruncateWal(db)
-  return { ...base, walPending }
+  return finishPurge(deps, base, scope, reconciledSkillIds)
 }
 
 export function purgeSessionArtifacts(db: SqliteDb, scope: string, sessionId: string) {

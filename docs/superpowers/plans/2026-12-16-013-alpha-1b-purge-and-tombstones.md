@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-16-novera-0-1x-design.md` (Sections 2, 3, 5.1, 5.2, 5.3, 5.4 `0.1.3-alpha.1b`, 5.5, and 6)
 **Prerequisite:** `docs/superpowers/plans/2026-12-16-013-alpha-1a-visibility-and-guardrails.md` (Tasks 1-7 merged; `SqliteDb`, `novera_meta`, `runWithMaintenanceTimeout`, and `scrubOperationalLogs` exist).
-**Status:** Tasks 1-4 implemented and committed on main (d6ce38a, d3c3e85, 7d24302, db76f48); Tasks 5-6 remain. Follow-ups noted: wire openStorage() db/purge handler into src/server.ts for server-side purge.content commits, keep or bump OpenCode 2.5.1 pins (tests/health/run.py verified passing against v2.6.4 locally).
+**Status:** Tasks 1-6 complete. The [Task 6 verification record](2026-12-28-013-alpha-1b-task-6-purge-canary.md#verification-record-2026-12-28) documents the passing Alpha 1b gate on Linux x64 with isolated OpenCode 2.5.1. Alpha 2 has not started.
 
 ## Global Constraints
 
@@ -721,27 +721,27 @@ git commit -m "feat(alpha1b): sanitize automated checkpoints and purge deleted o
 - Consumes: `openStorage` / `pruneSnapshots` (`src/storage/index.ts`), `purgeByFactId`, `purgeByContentScan`, `listOutdatedArtifacts`, `purgeOutdatedArtifacts`, `tryTruncateWal` (`src/storage/purge.ts`), `exportScopeToZip`, `stageRestoreArchive` (`src/backup/archive.ts`).
 - Produces: Comprehensive end-to-end canary verification proving the `0.1.3-alpha.1b` stop criterion passes with zero leaked bytes across every storage, index, WAL, disk, and log surface.
 
-- [ ] **Step 1: Write the failing end-to-end canary suite**
+- [x] **Step 1: Write the failing end-to-end canary suite**
 
 Create `tests/health/purge-canary.test.js` planting unique synthetic canary strings (`SYNTH_CANARY_ALPHA1B_<tag>`) across all 9 vectors (explicit memory, edited-then-redacted memory, verified observation, automated checkpoint, episode, procedure, staged/published `SKILL.md`, job payload, backup ZIP + ops log), exercising both forget-by-ID and content-scan purge, asserting:
 - Zero leaked bytes in `novera.db`, `novera.db-wal` (after `tryTruncateWal` returns `walPending === false`), `memory_fts_content`/`memory_fts_data`, `skills/learned`, `skills/staging`, and `logs/novera-ops*.jsonl`.
 - Doctor/outdated-artifact check flags the pre-purge ZIP backup and pre-purge snapshot by `mtimeMs < last_purge_at`, `purge.artifacts` removes them, and restore from a preserved external copy skips the purged canary via `restore_exclusions` while a fresh explicit `remember` still succeeds.
 
-- [ ] **Step 2: Run the canary suite and verify any remaining edge cases fail first or pass**
+- [x] **Step 2: Run the canary suite and verify any remaining edge cases fail first or pass**
 
 Run: `npm run build && node --test tests/health/purge-canary.test.js`
 Expected: PASS once all Tasks 1-5 hooks are cleanly wired (fix any discovered leak before continuing!).
 
-- [ ] **Step 3: Extend `tests/health/run.py` canary checks and run full verification gate**
+- [x] **Step 3: Extend `tests/health/run.py` canary checks and run full verification gate**
 
 Update `tests/health/run.py` to also scan `db.parent / 'logs'` and `db.parent / 'skills'` for zero leaked canary bytes (`SENSITIVE_CANARY`, `CANARY_SECRET`, `CANARY_ENV_SECRET`, `CANARY_BACKUP`) and verify `PRAGMA user_version == 9`.
 
-- [ ] **Step 4: Run complete test suite + boundary check**
+- [x] **Step 4: Run complete test suite + boundary check**
 
 Run: `npm run build && npm run check:boundaries && node --test tests/health/*.test.js tests/evaluation/*.test.js`
 Expected: Build clean, 0 boundary violations, all unit and evaluation tests pass, and `purge-canary.test.js` reports zero leaked bytes. (Also run `python3 tests/health/run.py` in a live OpenCode environment to confirm PTY + migration v9 + canary pass.)
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add tests/health/purge-canary.test.js tests/health/run.py

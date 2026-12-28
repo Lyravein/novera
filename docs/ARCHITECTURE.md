@@ -52,6 +52,7 @@ One-line responsibility index for modules under `src/`:
 - `src/backup/zip.ts`: Zero-dependency ZIP writer/reader with CRC-32, bounds, and zip-slip/zip-bomb rejection.
 - `src/backup/archive.ts`: Portable archive export, manifest/checksum validation, secret filtering, and restore staging.
 - `src/privacy/filter.ts`: Secret, credential, token, and control-character validation for explicit memory text and destinations.
+- `src/privacy/server-approvals.ts`: Assembles the local approval service from active server storage and project context.
 - `src/privacy/approvals.ts`: In-memory preview/commit approval engine with single-use plan tokens, TTL, and drift checks.
 - `src/privacy/approval-reads.ts`: Authorized local read handlers for memories, grants, backups, continuity, learning, skills, stats, and projects.
 - `src/privacy/memory-actions.ts`: Preview validation and transactional commit handlers for memory CRUD, disclosure grants, backups, and project relink.

@@ -93,6 +93,7 @@ type PendingPlan = {
   expiresAt: number
   consumed: boolean
   archiveSha256?: string
+  artifactRevision?: string
   sanitizedDraft?: SanitizedCheckpointDraft
   validatedSkill?: { draft: ValidatedSkillDraft; markdown: string; contentHash: string }
   companionTarget?: { targetSkillId: string; fingerprint: string; guidance: string; triggerTerms: string[] }
@@ -185,6 +186,7 @@ export function createApprovalService(deps: {
     let summary = ''
     let consequences = ''
     let archiveSha256: string | undefined
+    let artifactRevision: string | undefined
     let sanitizedDraft: SanitizedCheckpointDraft | undefined
     let validatedSkill: { draft: ValidatedSkillDraft; markdown: string; contentHash: string } | undefined
     let companionTarget: { targetSkillId: string; fingerprint: string; guidance: string; triggerTerms: string[] } | undefined
@@ -244,6 +246,7 @@ export function createApprovalService(deps: {
       summary = checked.summary
       consequences = checked.consequences
       archiveSha256 = checked.archiveSha256
+      artifactRevision = checked.artifactRevision
     }
 
     const scopeRevision = deps.privateStore.scopeRevision(resolvedScope)
@@ -263,6 +266,7 @@ export function createApprovalService(deps: {
         learningRevision,
         skillRevision,
         archiveSha256: archiveSha256 ?? null,
+        artifactRevision,
       }))
       .digest('hex')
     const planId = randomUUID()
@@ -285,6 +289,7 @@ export function createApprovalService(deps: {
       expiresAt,
       consumed: false,
       archiveSha256,
+      artifactRevision,
       sanitizedDraft,
       validatedSkill,
       companionTarget,
@@ -353,6 +358,8 @@ export function createApprovalService(deps: {
     plans.delete(input.planId)
 
     try {
+      // File deletion and WAL checkpoints must wait for the outermost COMMIT.
+      const cleanup: Array<() => void> = []
       const data = deps.privateStore.runImmediate(() => {
         if (
           deps.privateStore.scopeRevision(plan.resolvedScope) !== plan.scopeRevision ||
@@ -407,6 +414,7 @@ export function createApprovalService(deps: {
           return { committed: true as const, ...committed }
         }
         const committed = commitMemoryAction({
+          afterCommit: (fn) => cleanup.push(fn),
           privateStore: deps.privateStore,
           grants: deps.grants,
           backup: deps.backup,
@@ -422,11 +430,13 @@ export function createApprovalService(deps: {
           scopeKind: plan.scopeKind,
           action: act,
           archiveSha256: plan.archiveSha256,
+          artifactRevision: plan.artifactRevision,
           nowMs: commitTs,
         })
         if (!committed) throw new StalePlanError()
         return { committed: true as const, ...committed }
       })
+      for (const finish of cleanup) finish()
       return { ok: true, data }
     } catch (error) {
       if (error instanceof StalePlanError) return { ok: false, code: 'stale' }

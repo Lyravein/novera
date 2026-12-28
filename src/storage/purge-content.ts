@@ -224,10 +224,25 @@ export function purgeByContentScan(
     }
   })
 
-  const scrubbedLogLines = deps.scrubLogs
-    ? deps.scrubLogs(needle)
-    : scrubOperationalLogs(needle)
-  if (deps.skillsRoot) removeReconciledSkillFiles(deps.skillsRoot, scope, [...matchedSkillIds])
-  const { walPending } = tryTruncateWal(db)
-  return { ...base, scrubbedLogLines, walPending }
+  return finishPurge(deps, base, scope, [...matchedSkillIds], needle)
+}
+
+export function finishPurge(
+  deps: PurgeDeps,
+  summary: PurgeSummary,
+  scope: string,
+  skillIds: readonly string[],
+  needle?: string,
+): PurgeSummary {
+  const finish = () => {
+    try {
+      if (needle) summary.scrubbedLogLines = (deps.scrubLogs ?? scrubOperationalLogs)(needle)
+      if (deps.skillsRoot) removeReconciledSkillFiles(deps.skillsRoot, scope, skillIds)
+    } finally {
+      summary.walPending = tryTruncateWal(deps.db).walPending
+    }
+  }
+  if (deps.afterCommit) deps.afterCommit(finish)
+  else finish()
+  return summary
 }

@@ -18,6 +18,26 @@ def stop(proc):
             proc.wait()
 
 
+def check_canaries(home, trace, db):
+    def check_file(path, surface):
+        if path.is_symlink() or not path.is_file():
+            return
+        data = path.read_bytes().lower()
+        for marker in (b'SENSITIVE_CANARY', b'CANARY_SECRET', b'CANARY_ENV_SECRET', b'CANARY_BACKUP',
+                       b'synthliveforget', b'synthlivecontent'):
+            assert marker.lower() not in data, 'Synthetic marker found in ' + surface
+
+    check_file(home / 'log', 'host log')
+    check_file(trace, 'trace')
+    for path in db.parent.glob('novera.db*'):
+        check_file(path, 'database files')
+    for root in (db.parent / 'logs', db.parent / 'skills'):
+        if root.is_symlink() or not root.is_dir():
+            continue
+        for path in root.rglob('*'):
+            check_file(path, root.name)
+
+
 with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TMPDIR') or None) as tmp:
     home = Path(tmp)
     project = home / 'project'
@@ -43,10 +63,17 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
     (observer / 'memory.js').write_bytes(Path(__file__).with_name('memory.js').read_bytes())
     (observer / 'controls.js').write_bytes(Path(__file__).with_name('controls.js').read_bytes())
     (observer / 'backup.js').write_bytes(Path(__file__).with_name('backup.js').read_bytes())
+    (observer / 'live-purge.js').write_bytes(Path(__file__).with_name('live-purge.js').read_bytes())
     config = home / '.config/opencode/opencode.json'
     config.parent.mkdir(parents=True, exist_ok=True)
     plugin = home / 'node_modules/@lyravein/novera'
     config.write_text(json.dumps({'plugin': [observer.as_uri(), plugin.as_uri()]}))
+    if binary := os.environ.get('NOVERA_OPENCODE_BIN'):
+        host = Path(binary)
+        if not (host.is_absolute() and host.name == 'opencode' and host.is_file() and os.access(host, os.X_OK)
+                and os.pathsep not in binary):
+            raise ValueError('NOVERA_OPENCODE_BIN must be an absolute path to an executable named opencode')
+        env['PATH'] = str(host.parent) + os.pathsep + env['PATH']
 
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
@@ -135,6 +162,12 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
             assert db.parent.stat().st_mode & 0o777 == 0o700
             assert db.stat().st_mode & 0o777 == 0o600
             print('PASS: concurrent locations and private permissions')
+            info = json.loads(api('get', '/api/info'))
+            assert info['pid'] == server.pid and info['version'] == '2.5.1'
+            identity = {key: info[key] for key in ('pid', 'hostname', 'urls')}
+            subprocess.run(['/usr/bin/node', observer / 'live-purge.js'], cwd=project, env=env,
+                           input=json.dumps(identity), text=True, check=True, timeout=45)
+            print('PASS: live local control forget, content purge, artifact purge and replay denial')
             tui = subprocess.Popen(['opencode'], cwd=project, env=env, stdin=slave, stdout=slave, stderr=slave)
             api('get', '/api/plugin')
             wait(lambda: 'ready' in trace.read_text())
@@ -142,12 +175,7 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
             assert 'controls-pass' in trace.read_text(), trace.read_text()
             assert 'backup-pass' in trace.read_text(), trace.read_text()
             del env['NOVERA_FIXTURE']
-            for file in [home / 'log', trace, *db.parent.glob('novera.db*')]:
-                data = file.read_bytes()
-                assert b'SENSITIVE_CANARY' not in data
-                assert b'CANARY_SECRET' not in data
-                assert b'CANARY_ENV_SECRET' not in data
-                assert b'CANARY_BACKUP' not in data
+            check_canaries(home, trace, db)
             print('PASS: scoped admission, local controls, grants, backup, and sensitive fixtures')
             pump(2)
             ready = f'Novera {version}: server ready, storage ready'
@@ -410,6 +438,7 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                 ]
                 connection.execute('PRAGMA user_version=99')
             print('PASS: restart preserves migration and integrity')
+            check_canaries(home, trace, db)
             for finding in ['newer schema', 'database unavailable']:
                 if finding == 'database unavailable':
                     db.write_bytes(b'not a SQLite database' * 256)
@@ -1037,6 +1066,8 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                     "SELECT evolution_mode FROM skill_settings WHERE scope='11111111-1111-4111-8111-111111111111'"
                 ).fetchone() == ('automatic',)
             print('PASS: recoverable pre-upgrade v7->v9 snapshot and explicit skill_settings backfill')
+            check_canaries(home, trace, db)
+            print('PASS: no synthetic markers in database files, trace, host log, logs or skills')
             if 'model' in trace.read_text():
                 raise AssertionError('Unexpected model context hook')
             print('PASS: location reload and zero model context callbacks')

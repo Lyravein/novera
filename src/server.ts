@@ -17,7 +17,7 @@ import {
   recordLifecycleMarker,
 } from './diagnostics/logger.js'
 import { getPlatformMatrix, type DoctorControlsReason } from './diagnostics/platform.js'
-import { createApprovalService } from './privacy/approvals.js'
+import { createServerApprovals } from './privacy/server-approvals.js'
 import { doctor, novera } from './rpc.js'
 import { resolveDataDir } from './storage/fs-guard.js'
 import { openStorage } from './storage/index.js'
@@ -246,26 +246,9 @@ export default Plugin.define({
                 withMaintenanceTimeout: storage.withMaintenanceTimeout,
               })
             : undefined
-          let skillsRoot: string | undefined
-          try {
-            skillsRoot = storage.skillsRootDir?.()
-          } catch {
-            skillsRoot = undefined
-          }
-          const approvals = createApprovalService({
-            privateStore: storage.privateStore,
-            grants,
-            backup: storage.backupStore,
-            continuity: storage.continuity,
-            learning: storage.learning,
-            skills: storage.skills,
-            metrics: storage.metrics,
-            skillsRootDir: storage.skillsRootDir,
-            skillsRoot,
+          const approvals = createServerApprovals(storage, {
             dataDir,
             getInstalledManualSkills: skillAdapter?.getInstalledManualSkills,
-            listProjects: storage.listProjects,
-            relinkScope: storage.relinkScope,
             worktree: scope.directory,
           })
           controlServer = await startLocalControlServer({
