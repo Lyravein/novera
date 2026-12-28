@@ -437,3 +437,33 @@ test('a moved or reverted session discards the turn and deletion rejects pending
   await pending
   assert.equal(event.system.length, 0)
 })
+
+for (const change of ['revoke', 'local-only', 'identity mismatch']) {
+  test('a change during the selected source lookup prevents reuse: ' + change, async (t) => {
+    const { host, privateStore, grants, learning, prompt, request, event, otherWindow, admissions } = await turnFixture(t)
+    host.local = false
+    learning.updateSettings(scope, { paused: true, localOnlyDisclosure: false })
+    privateStore.remember('global', { kind: 'preference', body: 'pytest runner enabled' })
+    const grant = grants.create({ scope: 'global', purpose: 'chat', destination: 'local/test',
+      dataClasses: ['user-preference'], historical: false })
+    await prompt('u1')
+    await request()
+    event.messages.push({ role: 'tool', content: [] })
+    const lookup = privateStore.getByFact
+    t.mock.method(privateStore, 'getByFact', (project, fact) => {
+      const current = lookup(project, fact)
+      if (change === 'identity mismatch') return { ...current, opaqueId: 'm_unexpected' }
+      if (change === 'revoke') {
+        otherWindow.exec('BEGIN IMMEDIATE')
+        otherWindow.prepare('UPDATE disclosure_grants SET revoked_at=1 WHERE id=?').run(grant.id)
+        otherWindow.prepare('UPDATE policy_revisions SET revision=revision+1 WHERE scope=?').run(project)
+        otherWindow.exec('COMMIT')
+      } else {
+        otherWindow.prepare('UPDATE learning_settings SET local_only_disclosure=1 WHERE scope=?').run(scope)
+      }
+      return current
+    })
+    await request(change === 'identity mismatch' ? 1 : 0)
+    assert.equal(admissions.at(-1), 'hard_invalidation')
+  })
+}

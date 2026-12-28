@@ -78,18 +78,24 @@ export function createTurnRetriever(stores: SourceStores, retrieve: Retrieve, on
     worktree: string; sessionId: string; userMessageId?: string; trailingRole?: string
   }) {
     const { projectScope, worktree, sessionId, userMessageId, modelLimits } = input
-    const localOnly = stores.learning?.getSettings(projectScope).localOnlyDisclosure === true
-    const revisionVector = JSON.stringify([input.destination, input.isApprovedLocal, localOnly,
+    const readPolicy = () => JSON.stringify([input.destination, input.isApprovedLocal,
+      stores.learning?.getSettings(projectScope).localOnlyDisclosure === true,
       stores.grants.policyRevision(projectScope), stores.grants.policyRevision(GLOBAL_SCOPE)])
     const budget = (mode: ContextBudgetMode) => JSON.stringify(computeContextBudget({
       mode, contextLimit: modelLimits?.context, outputLimit: modelLimits?.output,
     }))
     const prior = cache.metadata(sessionId)
-    const key = { sessionId, userMessageId, scopeKey: JSON.stringify([projectScope, worktree]), revisionVector }
+    const key = { sessionId, userMessageId, scopeKey: JSON.stringify([projectScope, worktree]), revisionVector: readPolicy() }
     const decision = cache.decide({ ...key, budgetKey: budget(prior?.mode ?? 'normal'), trailingRole: input.trailingRole })
-    if (decision.mode === 'reuse' && prior && sourcesCurrent(stores, input, prior.sources)) {
-      onAdmission?.({ trigger: 'reused', sources: prior.sources })
-      return decision.cachedBlock
+    if (decision.mode === 'reuse' && prior) {
+      const current = sourcesCurrent(stores, input, prior.sources)
+      // A second window may revoke permission during the selected source reads.
+      const policy = readPolicy()
+      if (current && policy === key.revisionVector) {
+        onAdmission?.({ trigger: 'reused', sources: prior.sources })
+        return decision.cachedBlock
+      }
+      key.revisionVector = policy
     }
     const trigger = decision.mode === 'reuse' ? 'hard_invalidation' : decision.trigger
     let sources: ReferenceSource[] = []

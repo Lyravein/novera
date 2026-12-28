@@ -47,7 +47,8 @@ export function sourcesCurrent(stores: SourceStores, input: {
     switch (source.surface) {
       case 'memory': {
         const current = stores.privateStore.getByFact(scope, source.fact)
-        return current?.revision === source.revision && memorySource(current, dataClass).signature === signature
+        return current?.revision === source.revision && current.opaqueId === source.opaqueId &&
+          memorySource(current, dataClass).signature === signature
       }
       case 'checkpoint': {
         const checkpoint = stores.continuity?.getCheckpoint(scope, input.worktree, source.id)
