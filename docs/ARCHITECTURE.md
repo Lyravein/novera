@@ -4,6 +4,7 @@ One-line responsibility index for modules under `src/`:
 
 - `src/server.ts`: OpenCode server plugin entrypoint wiring storage, local control server, lifecycle hooks, and coarse health RPC.
 - `src/adapters/opencode/lifecycle.ts`: OpenCode lifecycle adapter for verified capture, sanitized checkpointing, session deletion and revert cleanup, model limits, and `context` injection.
+- `src/adapters/opencode/model-limits.ts`: Resolve and refresh per-location model limits for effective context budgets.
 - `src/adapters/opencode/skills.ts`: OpenCode skill publishing and event-driven reconciliation that discards stale list responses across reloads.
 - `src/tui.tsx`: OpenCode TUI plugin entrypoint registering `/novera` commands, help picker, panel/router views, and footer/sidebar status slots.
 - `src/rpc.ts`: Shared Zod schemas and coarse health RPC contract (`status`, `doctorSummary`).
@@ -47,6 +48,8 @@ One-line responsibility index for modules under `src/`:
 - `src/retrieval/ranking.ts`: Per-scope BM25 normalization, coverage and relevance filtering, deduplication and labeled lexical miss classification.
 - `src/retrieval/proactive.ts`: Select procedure suggestions and conflict notices, deduplicate pending and stored notices, and buffer rendered notices.
 - `src/retrieval/query.ts`: User objective extraction, English/Indonesian alias expansion, and bounded whole-instruction selection and canonical reference rendering.
+- `src/retrieval/turn-cache.ts`: Bounded per-location turn admission, frozen references and abstentions, invalidation and reuse decisions.
+- `src/retrieval/reference-sources.ts`: Ephemeral rendered source identities, bounded revision checks and grant revalidation for reuse.
 - `src/retrieval/context.ts`: Scoped FTS5 and continuity retrieval gated by `canDisclose`, model budget, and revision/policy rechecks.
 - `src/continuity/checkpoint.ts`: Secret-filtered manual and automated checkpoint drafting, compaction staging, and stale-handoff formatting.
 - `src/continuity/bootstrap.ts`: Bounded 30-day historical import runner with cursor persistence, fork deduplication, exclusion checks, and load deferral.

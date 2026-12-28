@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -10,9 +10,11 @@ import { formatDoctorSummary } from '../../dist/diagnostics/platform.js'
 import { createReflectionWorker } from '../../dist/learning/reflection.js'
 import { createContinuityStore } from '../../dist/storage/continuity-store.js'
 import { wrapBunDatabase } from '../../dist/storage/db.js'
+import { createGrantStore } from '../../dist/storage/grants.js'
 import { createLearningStore } from '../../dist/storage/learning-store.js'
 import { createPrivateStore } from '../../dist/storage/private-memory.js'
 import * as purge from '../../dist/storage/purge.js'
+import { createSkillStore } from '../../dist/storage/skill-store.js'
 import { MIGRATIONS } from '../../dist/storage/schema.js'
 
 const scope = '11111111-1111-4111-8111-111111111111'
@@ -90,7 +92,7 @@ function fixture(t) {
     })
   }
   const checkpoint = (id, project = scope) => continuity.getCheckpointBySession(project, dir, id)
-  return { db, dir, file, seed, continuity, learning, privateStore, checkpoint }
+  return { db, dir, file, seed, continuity, learning, privateStore, checkpoint, grants: createGrantStore(shim), skills: createSkillStore(shim) }
 }
 
 test('purge isolates sessions and scopes, preserves explicit memory and reconciles shared procedures', (t) => {
@@ -255,4 +257,183 @@ test('lifecycle sanitizes checkpoints and purges only verified sessions, includi
   } finally {
     await handle.dispose()
   }
+})
+
+async function turnFixture(t) {
+  const data = fixture(t)
+  const { dir, file, privateStore } = data
+  const otherWindow = new DatabaseSync(file)
+  t.after(() => otherWindow.close())
+  const hooks = {}
+  const reg = { async dispose() {} }
+  const sessionID = 'turn'
+  const model = { providerID: 'local', id: 'test' }
+  const event = { sessionID, messages: [], model, system: [] }
+  const host = { directory: dir, local: true, context: 32000 }
+  let next = Promise.withResolvers()
+  const ctx = {
+    provider: { get: () => ({ settings: { baseURL: host.local ? 'http://localhost' : 'https://example.com' } }) },
+    model: { list: () => [{ ...model, limit: { context: host.context } }] },
+    session: { get: () => ({ location: { directory: host.directory } }), hook(name, fn) { hooks[name] = fn; return reg } },
+    tool: { hook: () => reg },
+    event: { async *subscribe({ signal }) {
+      while (!signal.aborted) {
+        const value = await next.promise
+        next = Promise.withResolvers()
+        yield value
+      }
+    } },
+  }
+  const searches = t.mock.method(privateStore, 'searchTermsWithScores')
+  const admissions = []
+  const errors = []
+  const handle = await attachLifecycleHooks({
+    ...data, ctx, scope: { id: scope, directory: dir }, memory: () => ({}),
+    sessionPurge: purge.createSessionPurge(data.db), onDiagnostic: (_, code) => errors.push(code),
+    onAdmission: ({ trigger }) => admissions.push(trigger),
+  })
+  t.after(async () => { await handle.dispose(); assert.deepEqual(errors, []) })
+  async function send(type) {
+    next.resolve({ type, data: { sessionID, model } })
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  async function prompt(id, text = 'pytest runner') {
+    await hooks.prompt({ sessionID, messageID: id })
+    event.messages.push({ id, role: 'user', content: [{ type: 'text', text }] })
+  }
+  async function request(count = 1) {
+    await hooks.context(event)
+    assert.equal(event.system.length, count)
+    return event.system[0]?.text
+  }
+  return { ...data, host, event, ctx, send, prompt, request, handle, otherWindow, admissions, count: () => searches.mock.callCount() }
+}
+
+test('registered hooks freeze each eligible turn, abstentions and duplicate deliveries', async (t) => {
+  const { prompt, request, send, event, privateStore, otherWindow, admissions, count, db } = await turnFixture(t)
+  privateStore.remember(scope, { kind: 'fact', body: 'pytest runner is enabled' })
+  await prompt('u1')
+  const first = await request()
+  assert.match(first, /pytest runner/)
+  const searches = count()
+  const unrelated = privateStore.remember(scope, { kind: 'fact', body: 'A separate unrelated topic' })
+  otherWindow.prepare('UPDATE memory_meta SET updated_at=updated_at+1 WHERE fact=?').run(unrelated.fact)
+  db.exec('PRAGMA query_only=ON')
+  for (let i = 0; i < 2; i++) {
+    event.messages.push({ role: 'tool', content: [] })
+    assert.equal(await request(), first)
+  }
+  await prompt('u1')
+  assert.equal(await request(), first)
+  await send('session.compaction.failed')
+  assert.equal(await request(), first)
+  assert.equal(count(), searches)
+  db.exec('PRAGMA query_only=OFF')
+  await prompt('u2')
+  await request()
+  await send('session.compaction.ended')
+  await request()
+  assert.deepEqual(admissions, ['first_turn', 'reused', 'reused', 'reused', 'reused', 'new_user_turn', 'post_compaction'])
+  await prompt('u3', 'nebulax')
+  await request(0)
+  const before = count()
+  privateStore.remember(scope, { kind: 'fact', body: 'nebulax updated' })
+  event.messages.push({ role: 'tool', content: [] })
+  await request(0)
+  assert.equal(count(), before)
+})
+
+test('live grants, locality, ownership and source revisions gate every continuation', async (t) => {
+  const { prompt, request, privateStore, grants, otherWindow, host, event, dir, learning, send, count } = await turnFixture(t)
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const memory = privateStore.remember('global', { kind: 'preference', body: 'pytest runner old' })
+  grants.create({ scope: 'global', purpose: 'chat', destination: 'local/test', dataClasses: ['user-preference'], historical: false, expiresAt: now + 100 })
+  host.local = false
+  await prompt('u1')
+  assert.match(await request(), /runner old/)
+  event.messages.push({ role: 'tool', content: [] })
+  otherWindow.prepare('UPDATE memories SET body=? WHERE fact=?').run('pytest runner changed', memory.fact)
+  assert.match(await request(), /runner changed/)
+  learning.updateSettings(scope, { localOnlyDisclosure: true })
+  await request(0)
+  learning.updateSettings(scope, { localOnlyDisclosure: false })
+  await request()
+  event.model.id = 'other'
+  await request(0)
+  event.model.id = 'test'
+  await request()
+  now += 100
+  await request(0)
+  host.local = true
+  await request()
+  host.context = 2048
+  const before = count()
+  await send('session.model.selected')
+  await request()
+  assert.ok(count() > before)
+  host.directory = tmpdir()
+  await request(0)
+  host.directory = dir
+  await request()
+  otherWindow.prepare('UPDATE memories SET active=0 WHERE fact=?').run(memory.fact)
+  await request(0)
+  await send('session.deleted')
+  await prompt('u2')
+  privateStore.remember(scope, { kind: 'fact', body: 'pytest runner returned' })
+  await request(0)
+})
+
+test('revalidation checks rendered auxiliary sources without selecting them again', async (t) => {
+  const { skills, seed, dir, prompt, request, otherWindow, event, count } = await turnFixture(t)
+  seed('handoff')
+  skills.upsertCompanion({ scope, targetSkillId: 'pytest', targetFingerprint: 'fixture', guidance: 'Extra guidance', triggerTerms: ['pytest'] })
+  mkdirSync(join(dir, 'graphify-out'))
+  const graph = join(dir, 'graphify-out', 'graph.json')
+  writeFileSync(graph, JSON.stringify({ nodes: [{ id: 'pytest' }] }))
+  await prompt('u1')
+  const first = await request()
+  assert.match(first, /handoff\/open/)
+  assert.match(first, /Extra guidance/)
+  assert.match(first, /graphify\/module/)
+  const searches = count()
+  event.messages.push({ role: 'tool', content: [] })
+  assert.equal(await request(), first)
+  assert.equal(count(), searches)
+  otherWindow.prepare('DELETE FROM checkpoints WHERE scope=?').run(scope)
+  assert.doesNotMatch(await request(), /handoff\/open/)
+  otherWindow.prepare('DELETE FROM skill_companions WHERE scope=?').run(scope)
+  assert.doesNotMatch(await request(), /Extra guidance/)
+  rmSync(graph)
+  await request(0)
+})
+
+test('a moved or reverted session discards the turn and deletion rejects pending context', async (t) => {
+  const { prompt, request, send, privateStore, admissions, ctx, event, handle } = await turnFixture(t)
+  privateStore.remember(scope, { kind: 'fact', body: 'pytest runner enabled' })
+  await prompt('u1')
+  await request()
+  handle.invalidateScope(other)
+  await request()
+  assert.equal(admissions.at(-1), 'reused')
+  handle.invalidateScope(scope)
+  await request()
+  assert.equal(admissions.at(-1), 'hard_invalidation')
+  await send('session.moved')
+  await request()
+  assert.equal(admissions.at(-1), 'first_turn')
+  await send('session.revert.committed')
+  await request(0)
+  await prompt('u2')
+  await request()
+  assert.equal(admissions.at(-1), 'first_turn')
+  const started = Promise.withResolvers()
+  const provider = Promise.withResolvers()
+  ctx.provider.get = () => { started.resolve(); return provider.promise }
+  const pending = request(0)
+  await started.promise
+  await send('session.deleted')
+  provider.resolve({ settings: { baseURL: 'http://localhost' } })
+  await pending
+  assert.equal(event.system.length, 0)
 })

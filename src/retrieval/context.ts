@@ -9,9 +9,10 @@ import { createMetricsBuffer, type MetricsBuffer, type MetricsStore } from '../s
 import type { PrivateMemoryItem, PrivateMemoryStore } from '../storage/private-memory.js'
 import { GLOBAL_SCOPE } from '../storage/scope.js'
 import type { SkillStore } from '../storage/skill-store.js'
+import { checkpointSource, memorySource, sourceSignature, type ReferenceSource } from './reference-sources.js'
 import { computeContextBudget } from './budget.js'
 import { createProactiveNoticeBuffer, pickProactiveCandidate, type ProactiveCandidate } from './proactive.js'
-import { buildSearchTerms, renderReferenceBlock, REFERENCE_OVERHEAD_CHARS, sanitizeReferenceLine } from './query.js'
+import { buildSearchTerms, renderReferenceBlock, REFERENCE_OVERHEAD_CHARS } from './query.js'
 import { evaluateMemoryCandidates, type CandidateInput } from './ranking.js'
 
 function dataClassFor(scopeKind: 'project' | 'global', item: PrivateMemoryItem): DataClass {
@@ -87,6 +88,7 @@ export function createContextRetriever(deps: {
     queryText: string
     destination: string
     isApprovedLocal: boolean
+    onRendered?: (sources: ReferenceSource[], mode: 'normal' | 'resume') => void
     modelLimits?: { context?: number; output?: number }
     nowMs?: number
   }): string | undefined {
@@ -108,13 +110,14 @@ export function createContextRetriever(deps: {
     const sRev = deps.skills ? deps.skills.skillRevision(input.projectScope) : ''
 
     let selectedCheckpoint: CheckpointRecord | undefined
+    let open: CheckpointRecord[] = []
     let multiHandoffCount = 0
     if (deps.continuity && input.worktree) {
       const resumed = deps.continuity.getResumedCheckpoint(input.projectScope, input.worktree)
       if (resumed) {
         selectedCheckpoint = resumed
       } else if (input.sessionId) {
-        const open = deps.continuity
+        open = deps.continuity
           .listCheckpoints(input.projectScope, input.worktree, { includeCompleted: false, limit: 10 })
           .filter((cp) => cp.sessionId !== input.sessionId)
         if (open.length === 1) {
@@ -175,6 +178,8 @@ export function createContextRetriever(deps: {
       })
     const { selected: allowed } = evaluateMemoryCandidates(candidates.filter(permitted), terms, input.nowMs)
 
+    const auxiliary: Array<{ lines: string[]; sources: ReferenceSource[] }> = []
+    const project = { scope: input.projectScope, dataClass: 'project-fact' as const }
     let handoffLines: string[] = []
     let hasHandoff = false
     let hasSuggestion = false
@@ -190,11 +195,13 @@ export function createContextRetriever(deps: {
         nowMs: input.nowMs,
       })
       hasHandoff = handoffLines.length > 0
+      auxiliary.push({ lines: handoffLines, sources: [checkpointSource(selectedCheckpoint, activeFacts)] })
     } else if (multiHandoffCount > 1) {
       handoffLines = [
         `- [handoff/available] Multiple open handoffs (${multiHandoffCount}) exist for this worktree; run /novera resume to choose.`,
       ]
       hasHandoff = true
+      auxiliary.push({ lines: handoffLines, sources: open.map(cp => checkpointSource(cp)) })
     }
 
     if (
@@ -213,7 +220,9 @@ export function createContextRetriever(deps: {
       const usedChars = handoffLines.reduce((acc, line) => acc + line.length + 1, 0)
       const remainingForBlock = Math.max(0, budget.maxChars - REFERENCE_OVERHEAD_CHARS - usedChars - 1)
       const proactiveCap = Math.min(360, remainingForBlock, Math.max(0, Math.floor(budget.maxChars * 0.4) - usedChars))
+      const sources: ReferenceSource[] = []
       pendingProactive = pickProactiveCandidate({
+        onSelected: proc => sources.push({ ...project, surface: 'proactive', id: proc.id, signature: sourceSignature(proc) }),
         learning: deps.learning,
         hasSeenNotice: notices?.hasSeen,
         scope: input.projectScope,
@@ -222,6 +231,7 @@ export function createContextRetriever(deps: {
         maxChars: proactiveCap,
       })
       if (pendingProactive) {
+        auxiliary.push({ lines: [pendingProactive.line], sources })
         handoffLines = [...handoffLines, pendingProactive.line]
       }
     }
@@ -241,12 +251,15 @@ export function createContextRetriever(deps: {
     ) {
       const usedChars = handoffLines.reduce((acc, line) => acc + line.length + 1, 0)
       const compCap = Math.min(280, Math.max(0, Math.floor(budget.maxChars * 0.35) - usedChars))
+      const sources: ReferenceSource[] = []
       const compLines = selectCompanionLines({
+        onSelected: comp => sources.push({ ...project, surface: 'companion', id: comp.targetSkillId, signature: sourceSignature(comp) }),
         store: deps.skills,
         scope: input.projectScope,
         queryTerms: terms,
         maxChars: compCap,
       })
+      auxiliary.push({ lines: compLines, sources })
       handoffLines = [...handoffLines, ...compLines]
     }
 
@@ -264,7 +277,11 @@ export function createContextRetriever(deps: {
     ) {
       const usedChars = handoffLines.reduce((acc, line) => acc + line.length + 1, 0)
       const graphCap = Math.min(280, Math.max(0, Math.floor(budget.maxChars * 0.3) - usedChars))
-      const graphLines = queryGraphifySummary(input.worktree, terms, graphCap)
+      const sources: ReferenceSource[] = []
+      const graphLines = queryGraphifySummary(input.worktree, terms, graphCap, signature => {
+        sources.push({ ...project, surface: 'graphify', signature })
+      })
+      auxiliary.push({ lines: graphLines, sources })
       if (graphLines.length > 0) hasGraphify = true
       handoffLines = [...handoffLines, ...graphLines]
     }
@@ -310,7 +327,7 @@ export function createContextRetriever(deps: {
       return undefined
     }
 
-    const { block, rendered } = renderReferenceBlock(
+    const { block, rendered, renderedLines } = renderReferenceBlock(
       rechecked.map(({ scopeKind, item }) => ({ scopeKind, ...item })),
       {
         maxChars: budget.maxChars,
@@ -331,7 +348,14 @@ export function createContextRetriever(deps: {
       }, input.nowMs)
       return undefined
     }
-    if (pendingProactive && block && input.sessionId && block.includes('\n' + sanitizeReferenceLine(pendingProactive.line) + '\n')) {
+    if (block && input.onRendered) {
+      const sources = rendered.map(item => memorySource(item, dataClassFor(item.scopeKind, item)))
+      for (const group of auxiliary) {
+        if (group.lines.some(line => renderedLines.has(line))) sources.push(...group.sources)
+      }
+      input.onRendered(sources, budget.mode)
+    }
+    if (pendingProactive && block && input.sessionId && renderedLines.has(pendingProactive.line)) {
       hasSuggestion = true
       notices?.markSeen(input.projectScope, input.sessionId, pendingProactive.noticeKey, input.nowMs)
     }

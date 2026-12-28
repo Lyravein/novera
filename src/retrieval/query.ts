@@ -74,11 +74,11 @@ const ALIAS_MAP: Readonly<Record<string, readonly string[]>> = {
   graphify: ['grafik'],
 }
 
-export function extractUserObjectiveText(messages: ReadonlyArray<unknown>): string {
+export function latestUserObjective(messages: ReadonlyArray<unknown>): { text: string; id?: string } {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]
     if (!msg || typeof msg !== 'object') continue
-    const rec = msg as { role?: unknown; content?: unknown }
+    const rec = msg as { id?: unknown; role?: unknown; content?: unknown }
     if (rec.role !== 'user' || !Array.isArray(rec.content)) continue
     const parts: string[] = []
     for (const part of rec.content) {
@@ -89,9 +89,13 @@ export function extractUserObjectiveText(messages: ReadonlyArray<unknown>): stri
       }
     }
     const joined = parts.join(' ').trim()
-    if (joined) return joined.slice(0, 2000)
+    if (joined) return { text: joined.slice(0, 2000), id: typeof rec.id === 'string' ? rec.id : undefined }
   }
-  return ''
+  return { text: '' }
+}
+
+export function extractUserObjectiveText(messages: ReadonlyArray<unknown>): string {
+  return latestUserObjective(messages).text
 }
 
 export function buildSearchTerms(text: string): string[] {
@@ -161,6 +165,7 @@ export function renderReferenceBlock<T extends ReferenceItem>(
   const footer = REF_FOOTER
   const seenBodies = new Set<string>()
   const lines: string[] = []
+  const renderedLines = new Set<string>()
   let totalLen = header.length + footer.length
 
   for (const rawLine of handoffLines) {
@@ -168,6 +173,7 @@ export function renderReferenceBlock<T extends ReferenceItem>(
     if (!checked.ok) continue
     const safeLine = sanitizeReferenceLine(checked.body)
     if (totalLen + 1 + safeLine.length > maxChars) break
+    renderedLines.add(rawLine)
     lines.push(safeLine)
     totalLen += 1 + safeLine.length
   }
@@ -198,6 +204,7 @@ export function renderReferenceBlock<T extends ReferenceItem>(
   for (const { line } of accepted) lines.push(line)
   return {
     block: lines.length ? `${header}\n${lines.join('\n')}${footer}` : undefined,
+    renderedLines,
     rendered: accepted.map(({ item }) => item),
   }
 }

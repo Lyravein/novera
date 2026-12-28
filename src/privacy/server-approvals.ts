@@ -2,7 +2,7 @@ import type { openStorage } from '../storage/index.js'
 import { createApprovalService } from './approvals.js'
 
 type ServerContext = Pick<Parameters<typeof createApprovalService>[0],
-  'dataDir' | 'worktree' | 'getInstalledManualSkills'>
+  'dataDir' | 'worktree' | 'getInstalledManualSkills' | 'onScopeMutated'>
 
 export function createServerApprovals(storage: Awaited<ReturnType<typeof openStorage>>, context: ServerContext) {
   if (!storage.db || !storage.privateStore || !storage.grants) throw new Error('Storage unavailable')

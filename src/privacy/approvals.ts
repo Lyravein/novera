@@ -5,21 +5,12 @@ import type { BackupStore, RestoreResult } from '../storage/backup-store.js'
 import type { CheckpointRecord, ContinuityStore, ImportCursorRecord } from '../storage/continuity-store.js'
 import type { SqliteDb } from '../storage/db.js'
 import type { DisclosureGrant, GrantStore } from '../storage/grants.js'
-import type {
-  LearningSettings,
-  LearningStore,
-} from '../storage/learning-store.js'
+import type { LearningSettings, LearningStore } from '../storage/learning-store.js'
 import type { MetricsStore } from '../storage/metrics-store.js'
 import type { PrivateMemoryItem, PrivateMemoryStore } from '../storage/private-memory.js'
 import type { ProjectScopeSummary, RelinkResult } from '../storage/project-relink.js'
 import type { PurgeDeps } from '../storage/purge.js'
-import type {
-  SkillCompanionRecord,
-  SkillRecord,
-  SkillSettings,
-  SkillStore,
-  SkillVersionRecord,
-} from '../storage/skill-store.js'
+import type { SkillCompanionRecord, SkillRecord, SkillSettings, SkillStore, SkillVersionRecord } from '../storage/skill-store.js'
 import { createApprovalReaders, resolveTargetScope } from './approval-reads.js'
 import {
   commitContinuityAction,
@@ -129,6 +120,7 @@ export function createApprovalService(deps: {
   worktree?: string
   now?: () => number
   ttlMs?: number
+  onScopeMutated?: (scope: string) => void
 }) {
   const now = deps.now ?? (() => Date.now())
   const ttlMs = deps.ttlMs ?? 60_000
@@ -436,7 +428,15 @@ export function createApprovalService(deps: {
         if (!committed) throw new StalePlanError()
         return { committed: true as const, ...committed }
       })
-      for (const finish of cleanup) finish()
+      try {
+        if (['edit', 'forget', 'purge.content', 'backup.restore', 'project.relink', 'grant.create', 'grant.revoke',
+          'checkpoint.resume', 'checkpoint.complete', 'procedure.invalidate', 'retention.run'].includes(plan.action.type)) {
+          deps.onScopeMutated?.(plan.resolvedScope)
+        }
+        if (plan.action.type === 'project.relink') deps.onScopeMutated?.(plan.action.sourceScopeId)
+      } finally {
+        for (const finish of cleanup) finish()
+      }
       return { ok: true, data }
     } catch (error) {
       if (error instanceof StalePlanError) return { ok: false, code: 'stale' }

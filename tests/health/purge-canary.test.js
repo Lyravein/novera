@@ -12,6 +12,7 @@ import { readZip } from '../../dist/backup/zip.js'
 import { stageRestoreArchive } from '../../dist/backup/archive.js'
 import { configureOperationalLog, resetOperationalLogForTests } from '../../dist/diagnostics/logger.js'
 import { formatDoctorSummary } from '../../dist/diagnostics/platform.js'
+import { createApprovalService } from '../../dist/privacy/approvals.js'
 import { createServerApprovals } from '../../dist/privacy/server-approvals.js'
 import { createBackupStore } from '../../dist/storage/backup-store.js'
 import { createContinuityStore } from '../../dist/storage/continuity-store.js'
@@ -105,7 +106,8 @@ function fixture(t) {
     skillsRootDir: () => skillsRoot,
     backupStore: createBackupStore(shim, { backupsDir: () => backups, preRestoreSnapshot: snapshot }),
   }
-  const approvals = createServerApprovals(storage, { dataDir: dir, worktree: dir })
+  const mutations = []
+  const approvals = createServerApprovals(storage, { dataDir: dir, worktree: dir, onScopeMutated: id => mutations.push(id) })
   const viewer = { viewerId: 'owner', channelId: randomUUID(), transport: 'local-owner-ipc' }
   approvals.registerChannel(viewer.channelId)
   function preview(action, project = scope) {
@@ -137,7 +139,7 @@ function fixture(t) {
     }
   }
   return { ...storage, root, dir, file, backups, skillsRoot, logDir, scope, other, get raw() { return raw }, shim,
-    approve, preview, rollback, snapshot, connect, reopen }
+    approve, preview, rollback, snapshot, connect, reopen, mutations }
 }
 
 test('owner approval defers disk cleanup until commit and rejects stale and replayed plans', async (t) => {
@@ -157,11 +159,13 @@ test('owner approval defers disk cleanup until commit and rejects stale and repl
   verify(raw, false)
   assertPlanted(env, marker)
   env.rollback(action)
+  assert.deepEqual(env.mutations, [])
   verify(raw, false)
   assert.ok(env.privateStore.getByFact(scope, item.fact))
   assert.equal(getLastPurgeAt(db), 0)
   for (const path of logs) assert.ok(readFileSync(path).includes(marker), 'Log retained')
   const { purgedContent, reloadSkills } = approve(action)
+  assert.deepEqual(env.mutations, [scope])
   assert.equal(reloadSkills, true, 'Refresh published skills after deletion')
   assert.equal(purgedContent.walPending, false)
   assert.equal(purgedContent.scrubbedLogLines, 2)
@@ -407,6 +411,28 @@ test('approved forget blocks old ZIP merges by fact and normalized body, but per
   const fresh = approve(remember(body)).item
   assert.ok(privateStore.getByFact(scope, fresh.fact)?.body === body)
   assert.equal(matches(env.raw, marker), 1)
+})
+
+test('approval invalidates only after commit even when disk cleanup fails', (t) => {
+  const env = fixture(t)
+  const marker = tag('approvalcleanup')
+  const { item } = env.approve(remember(marker))
+  const events = []
+  const approvals = createApprovalService({
+    ...env, worktree: env.dir,
+    purge: { db: env.db, scrubLogs() { events.push('cleanup'); throw new Error('Injected failure') } },
+    onScopeMutated(id) {
+      const peer = env.connect()
+      const row = peer.prepare('SELECT 1 FROM memories WHERE scope=? AND fact=?').get(id, item.fact)
+      if (!row) events.push(id)
+    },
+  })
+  const viewer = { viewerId: 'owner', channelId: randomUUID(), transport: 'local-owner-ipc' }
+  approvals.registerChannel(viewer.channelId)
+  const plan = approvals.preview(viewer, env.scope, { ...scan(marker), scopeKind: 'project' })
+  assert.ok(plan.ok)
+  assert.deepEqual(approvals.commit(viewer, env.scope, plan.data), { ok: false, code: 'unavailable' })
+  assert.deepEqual(events, [env.scope, 'cleanup'])
 })
 
 test('file cleanup failure propagates without skipping the committed WAL cleanup', (t) => {

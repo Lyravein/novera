@@ -1,5 +1,5 @@
 import { validateMemoryBody } from '../privacy/filter.js'
-import type { SkillStore } from '../storage/skill-store.js'
+import type { SkillStore, SkillCompanionRecord } from '../storage/skill-store.js'
 import { fingerprintContent, type InstalledSkillRef } from './validator.js'
 
 /**
@@ -57,6 +57,7 @@ export function selectCompanionLines(deps: {
   scope: string
   queryTerms: readonly string[]
   maxChars: number
+  onSelected?: (record: SkillCompanionRecord) => void
 }): string[] {
   if (deps.maxChars <= 0 || deps.queryTerms.length === 0) return []
   const querySet = new Set(deps.queryTerms.map((t) => t.toLowerCase()))
@@ -71,6 +72,7 @@ export function selectCompanionLines(deps: {
     const line = `- [skill-companion/${comp.targetSkillId}] ${comp.guidance}`
     const checked = validateMemoryBody(line)
     if (!checked.ok || line.length > deps.maxChars) continue
+    deps.onSelected?.(comp)
     return [line]
   }
   return []

@@ -15,7 +15,9 @@ import {
 } from '../../learning/capture.js'
 import { observeCommandOutcome } from '../../learning/episodes.js'
 import { createContextRetriever } from '../../retrieval/context.js'
-import { extractUserObjectiveText, NOVERA_REF_OPEN } from '../../retrieval/query.js'
+import { createTurnRetriever, type TurnAdmission } from '../../retrieval/turn-cache.js'
+import { GLOBAL_SCOPE } from '../../storage/scope.js'
+import { latestUserObjective, NOVERA_REF_OPEN } from '../../retrieval/query.js'
 import { logDiagnostic } from '../../diagnostics/logger.js'
 import type { ContinuityStore } from '../../storage/continuity-store.js'
 import type { GrantStore } from '../../storage/grants.js'
@@ -25,6 +27,7 @@ import type { MetricsStore } from '../../storage/metrics-store.js'
 import type { PrivateMemoryStore } from '../../storage/private-memory.js'
 import type { ResolvedProjectScope } from '../../storage/scope.js'
 import type { SkillStore } from '../../storage/skill-store.js'
+import { createModelLimitsResolver } from './model-limits.js'
 
 type ServerContext = Parameters<Parameters<typeof Plugin.define>[0]['setup']>[0]
 
@@ -50,8 +53,10 @@ export async function attachLifecycleHooks(deps: {
   metrics?: MetricsStore
   companionsReady?: () => boolean
   onIdle?: (reason: 'execution-idle' | 'recovery') => void
+  onAdmission?: (event: TurnAdmission) => void
   onDiagnostic?: (component: 'lifecycle', code: string, error?: unknown) => void
 }): Promise<{
+  invalidateScope(scopeId: string): void
   flushPendingRetrievalBuffers(): void
   dispose(): Promise<void>
   activeExecutionCount(): number
@@ -63,26 +68,38 @@ export async function attachLifecycleHooks(deps: {
     else logDiagnostic('lifecycle', code, error)
   }
   if (!ctx.session?.hook || !ctx.session?.get || !ctx.tool?.hook || !ctx.provider?.get) {
-    return { flushPendingRetrievalBuffers() {}, async dispose() {}, activeExecutionCount: () => 0, eventStreamState: () => 'unavailable' }
+    return { invalidateScope() {}, flushPendingRetrievalBuffers() {}, async dispose() {}, activeExecutionCount: () => 0, eventStreamState: () => 'unavailable' }
   }
 
   const retriever = createContextRetriever({ privateStore, grants, continuity, learning, skills, metrics, companionsReady })
+  const turns = createTurnRetriever(deps, retriever.retrieveForChat, deps.onAdmission)
   const scopedMem = memory(scope.id)
   const activeExecutions = new Set<string>()
   const sessionTrack = new Map<string, SessionTrackEntry>()
   const stagedCompactions = new Map<string, SanitizedCheckpointDraft>()
-  const modelLimitsCache = new Map<string, { context?: number; output?: number }>()
+  const resolveModelLimits = createModelLimitsResolver(ctx)
 
   // Invalidate outstanding hooks on purge, including lookups that have not resolved yet.
+  const ac = new AbortController()
+  const deleted = new Set<string>()
   const sessions = new Map<string, { purged: boolean }>()
   function sessionToken(id: string) {
     let token = sessions.get(id)
     if (!token) {
       if (sessions.size >= 128) sessions.delete(sessions.keys().next().value!)
-      token = { purged: false }
+      token = { purged: deleted.has(id) || ac.signal.aborted }
       sessions.set(id, token)
     }
     return token
+  }
+
+  function discard(id: string) {
+    sessions.delete(id)
+    turns.deleteSession(id)
+    activeExecutions.delete(id)
+    stagedCompactions.delete(id)
+    sessionTrack.delete(id)
+    retriever.discardSession?.(scope.id, id)
   }
 
   function trackSession(sessionID: string, update: { goal?: string; tool?: string; modelId?: string }) {
@@ -104,46 +121,6 @@ export async function attachLifecycleHooks(deps: {
 
   function activeFactKeys(): string[] {
     return privateStore.list(scope.id, { limit: 50, offset: 0 }).items.map((item) => item.fact)
-  }
-
-  async function resolveModelLimits(
-    providerID: string,
-    modelID: string,
-    forceRefresh = false,
-  ): Promise<{ context?: number; output?: number } | undefined> {
-    const key = `${providerID}/${modelID}`
-    if (!forceRefresh && modelLimitsCache.has(key)) {
-      return modelLimitsCache.get(key)
-    }
-    if (!ctx.model?.list) return undefined
-    try {
-      const res = await ctx.model.list()
-      const list = Array.isArray(res)
-        ? res
-        : res && typeof res === 'object' && 'data' in res && Array.isArray((res as { data?: unknown }).data)
-          ? (res as { data: unknown[] }).data
-          : []
-      for (const raw of list) {
-        if (!raw || typeof raw !== 'object') continue
-        const m = raw as {
-          id?: unknown
-          modelID?: unknown
-          providerID?: unknown
-          limit?: { context?: unknown; output?: unknown }
-        }
-        if (m.providerID === providerID && (m.id === modelID || m.modelID === modelID)) {
-          const limits = {
-            context: typeof m.limit?.context === 'number' ? m.limit.context : undefined,
-            output: typeof m.limit?.output === 'number' ? m.limit.output : undefined,
-          }
-          modelLimitsCache.set(key, limits)
-          return limits
-        }
-      }
-    } catch {
-      // Fall back to default budget when model metadata is unavailable.
-    }
-    return modelLimitsCache.get(key)
   }
 
   async function ownsSession(sessionID: string, forPurge = false): Promise<boolean> {
@@ -184,7 +161,8 @@ export async function attachLifecycleHooks(deps: {
     const facts = extractVerifiedProjectFacts(command)
     const factNames = Object.keys(facts)
     if (factNames.length === 0) return
-    if (!(await ownsSession(sessionID))) return
+    const token = sessionToken(sessionID)
+    if (token.purged || !(await ownsSession(sessionID)) || sessions.get(sessionID) !== token) return
 
     const source = deterministicUuid(sourceKind, sourceKey)
     const task = deterministicUuid('task', taskKey)
@@ -200,26 +178,39 @@ export async function attachLifecycleHooks(deps: {
     commit?.()
   }
 
-  const ac = new AbortController()
+  const promptReg = await ctx.session.hook('prompt', async (event) => {
+    const id = event.sessionID
+    if (ac.signal.aborted || deleted.has(id)) return
+    const token = sessionToken(id)
+    try {
+      if (!(await ownsSession(id)) || sessions.get(id) !== token) return
+      token.purged = false
+      turns.markPromptMessage(id, String(event.messageID))
+    } catch (error) {
+      emitDiag('prompt_hook_failed', error)
+    }
+  })
   const contextReg = await ctx.session.hook('context', async (event) => {
     try {
-      if (ac.signal.aborted) return
-      const token = sessionToken(event.sessionID)
-      if (!(await ownsSession(event.sessionID)) || sessions.get(event.sessionID) !== token) return
-      token.purged = false
       for (let i = event.system.length - 1; i >= 0; i--) {
         const part = event.system[i]
         if (part.type === 'text' && part.text.startsWith(NOVERA_REF_OPEN)) {
           event.system.splice(i, 1)
         }
       }
-      const queryText = extractUserObjectiveText(event.messages)
-      const destination = `${event.model.providerID}/${event.model.id}`
-      trackSession(event.sessionID, { goal: queryText || undefined, modelId: destination })
+      const id = event.sessionID
+      if (ac.signal.aborted || deleted.has(id)) return
+      const token = sessionToken(id)
+      if (token.purged || !(await ownsSession(id)) || sessions.get(id) !== token) return
+      const { text: queryText, id: userMessageId } = latestUserObjective(event.messages)
+      const destination = [event.model.providerID, event.model.id].join('/')
       const isApprovedLocal = await isLocalProvider(event.model.providerID)
       const modelLimits = await resolveModelLimits(event.model.providerID, event.model.id)
-      if (sessions.get(event.sessionID) !== token) return
-      const block = retriever.retrieveForChat({
+      if (sessions.get(id) !== token || !(await ownsSession(id)) || sessions.get(id) !== token) return
+      trackSession(id, { goal: queryText || undefined, modelId: destination })
+      const block = turns.retrieveForTurn({
+        trailingRole: event.messages.at(-1)?.role,
+        userMessageId,
         projectScope: scope.id,
         worktree: scope.directory,
         sessionId: event.sessionID,
@@ -314,19 +305,18 @@ export async function attachLifecycleHooks(deps: {
           ],
           signal: ac.signal,
         })) {
+          if (ac.signal.aborted) break
           try {
           if (ev.type === 'session.deleted' || ev.type === 'session.revert.committed') {
             const id = ev.data.sessionID
-            if (!deps.sessionPurge || !(await ownsSession(id, true))) continue
-            sessions.delete(id)
+            if (!(await ownsSession(id, true)) || ac.signal.aborted) continue
+            if (ev.type === 'session.deleted') deleted.add(id)
+            discard(id)
             sessionToken(id).purged = true
-            activeExecutions.delete(id)
-            stagedCompactions.delete(id)
-            sessionTrack.delete(id)
-            retriever.discardSession?.(scope.id, id)
-            deps.sessionPurge.purge(scope.id, id)
+            deps.sessionPurge?.purge(scope.id, id)
           } else if (ev.type === 'session.shell.ended') {
-            if (sessions.get(ev.data.sessionID)?.purged) continue
+            const token = sessionToken(ev.data.sessionID)
+            if (token.purged) continue
             if (
               ev.data.shell.status === 'exited' &&
               typeof ev.data.shell.command === 'string'
@@ -341,7 +331,7 @@ export async function attachLifecycleHooks(deps: {
                   ev.data.sessionID,
                 )
               }
-              if (learning && (await ownsSession(ev.data.sessionID))) {
+              if (learning && (await ownsSession(ev.data.sessionID)) && sessions.get(ev.data.sessionID) === token) {
                 const res = privateStore.runImmediate(() =>
                   observeCommandOutcome({
                     learning,
@@ -357,6 +347,7 @@ export async function attachLifecycleHooks(deps: {
               }
             }
           } else if (ev.type === 'session.execution.started') {
+            if (deleted.has(ev.data.sessionID)) continue
             sessionToken(ev.data.sessionID).purged = false
             activeExecutions.add(ev.data.sessionID)
           } else if (ev.type === 'session.execution.succeeded' || ev.type === 'session.execution.failed') {
@@ -364,7 +355,8 @@ export async function attachLifecycleHooks(deps: {
             if (activeExecutions.size === 0) onIdle?.('execution-idle')
           } else if (ev.type === 'session.execution.interrupted') {
             activeExecutions.delete(ev.data.sessionID)
-            if (continuity && !sessions.get(ev.data.sessionID)?.purged && (await ownsSession(ev.data.sessionID))) {
+            const token = sessionToken(ev.data.sessionID)
+            if (continuity && !token.purged && (await ownsSession(ev.data.sessionID)) && sessions.get(ev.data.sessionID) === token) {
               const tracked = sessionTrack.get(ev.data.sessionID)
               const existing = continuity.getCheckpointBySession(scope.id, scope.directory, ev.data.sessionID)
               const draft = buildAutomatedCheckpointDraft({
@@ -385,9 +377,13 @@ export async function attachLifecycleHooks(deps: {
               )
             }
           } else if (ev.type === 'session.compaction.ended') {
-            const staged = stagedCompactions.get(ev.data.sessionID)
-            stagedCompactions.delete(ev.data.sessionID)
-            if (continuity && !sessions.get(ev.data.sessionID)?.purged && (await ownsSession(ev.data.sessionID))) {
+            const id = ev.data.sessionID
+            const token = sessionToken(id)
+            const staged = stagedCompactions.get(id)
+            stagedCompactions.delete(id)
+            if (token.purged || !(await ownsSession(id)) || sessions.get(id) !== token) continue
+            turns.markCompacted(id)
+            if (continuity) {
               const tracked = sessionTrack.get(ev.data.sessionID)
               const existing = continuity.getCheckpointBySession(scope.id, scope.directory, ev.data.sessionID)
               const draft = buildAutomatedCheckpointDraft({
@@ -415,11 +411,11 @@ export async function attachLifecycleHooks(deps: {
             await resolveModelLimits(ev.data.model.providerID, ev.data.model.id, true)
           } else if (ev.type === 'session.moved') {
             const dir = ev.data.location?.directory
-            if (!dir || realpathSync(dir) !== scope.directory) {
-              activeExecutions.delete(ev.data.sessionID)
-              stagedCompactions.delete(ev.data.sessionID)
-              sessionTrack.delete(ev.data.sessionID)
-              sessions.delete(ev.data.sessionID)
+            let owned = false
+            try {
+              owned = !!dir && realpathSync(dir) === scope.directory
+            } finally {
+              if (!owned) discard(ev.data.sessionID)
             }
           }
           } catch (error) {
@@ -441,6 +437,9 @@ export async function attachLifecycleHooks(deps: {
   }
 
   return {
+    invalidateScope(scopeId) {
+      if (scopeId === scope.id || scopeId === GLOBAL_SCOPE) turns.invalidateScope(JSON.stringify([scope.id, scope.directory]))
+    },
     flushPendingRetrievalBuffers() { retriever.flushBuffers(privateStore.runImmediate) },
     activeExecutionCount: () => activeExecutions.size,
     eventStreamState: () => streamState,
@@ -450,8 +449,10 @@ export async function attachLifecycleHooks(deps: {
       stagedCompactions.clear()
       sessionTrack.clear()
       sessions.clear()
+      deleted.clear()
+      turns.clear()
       try {
-        await contextReg.dispose()
+        await Promise.all([promptReg.dispose(), contextReg.dispose()])
       } finally {
         try {
           await compactionReg.dispose()

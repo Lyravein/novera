@@ -1,6 +1,6 @@
 import { validateMemoryBody } from '../privacy/filter.js'
 import type { SqliteDb } from '../storage/db.js'
-import type { LearningStore } from '../storage/learning-store.js'
+import type { LearningStore, ProcedureRecord } from '../storage/learning-store.js'
 
 type Notice = { scope: string; taskKey: string; noticeKey: string; nowMs: number }
 
@@ -67,6 +67,7 @@ export function pickProactiveCandidate(deps: {
   taskKey: string
   queryTerms: readonly string[]
   maxChars: number
+  onSelected?: (record: ProcedureRecord) => void
 }): ProactiveCandidate | undefined {
   if (deps.maxChars <= 0 || deps.queryTerms.length === 0) return undefined
   const hasSeen = deps.hasSeenNotice ?? deps.learning.hasProactiveNotice
@@ -82,6 +83,7 @@ export function pickProactiveCandidate(deps: {
     const line = `- [suggestion/procedure conf ${proc.confidence.toFixed(2)}] ${proc.title}: ${proc.guidance} (recommendation only; confirm before acting)`
     const checked = validateMemoryBody(line)
     if (!checked.ok || line.length > deps.maxChars) continue
+    deps.onSelected?.(proc)
     return { line, noticeKey }
   }
 
@@ -94,6 +96,7 @@ export function pickProactiveCandidate(deps: {
     const line = `- [conflict/quarantined] Conflicting guidance in ${proc.category}; verify current project state before acting.`
     const checked = validateMemoryBody(line)
     if (!checked.ok || line.length > deps.maxChars) continue
+    deps.onSelected?.(proc)
     return { line, noticeKey }
   }
 

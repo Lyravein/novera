@@ -18,8 +18,7 @@ type IndexedNode = {
 }
 
 type CachedGraph = {
-  mtimeMs: number
-  size: number
+  revision: string
   status: GraphifyStatus
   nodes: IndexedNode[]
 }
@@ -47,10 +46,10 @@ function loadGraph(worktree: string): CachedGraph | undefined {
   } catch {
     return undefined
   }
+  const revision = [stat.ino, stat.ctimeMs, stat.mtimeMs, stat.size].join(':')
   if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_GRAPH_BYTES) {
     const invalidEntry: CachedGraph = {
-      mtimeMs: stat.mtimeMs,
-      size: stat.size,
+      revision,
       status: { available: false, reason: 'invalid', nodeCount: 0, edgeCount: 0, communityCount: 0 },
       nodes: [],
     }
@@ -58,7 +57,7 @@ function loadGraph(worktree: string): CachedGraph | undefined {
     return invalidEntry
   }
   const hit = cache.get(graphFile)
-  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+  if (hit && hit.revision === revision) {
     return hit
   }
 
@@ -118,8 +117,7 @@ function loadGraph(worktree: string): CachedGraph | undefined {
     }))
 
     const entry: CachedGraph = {
-      mtimeMs: stat.mtimeMs,
-      size: stat.size,
+      revision,
       status: {
         available: nodes.length > 0,
         reason: nodes.length > 0 ? 'ready' : 'invalid',
@@ -133,14 +131,18 @@ function loadGraph(worktree: string): CachedGraph | undefined {
     return entry
   } catch {
     const invalidEntry: CachedGraph = {
-      mtimeMs: stat.mtimeMs,
-      size: stat.size,
+      revision,
       status: { available: false, reason: 'invalid', nodeCount: 0, edgeCount: 0, communityCount: 0 },
       nodes: [],
     }
     cache.set(graphFile, invalidEntry)
     return invalidEntry
   }
+}
+
+export function graphifyRevision(worktree: string) {
+  const graph = loadGraph(worktree)
+  return graph?.status.available ? graph.revision : undefined
 }
 
 export function inspectGraphifyStatus(worktree?: string): GraphifyStatus {
@@ -162,6 +164,7 @@ export function queryGraphifySummary(
   worktree: string | undefined,
   queryTerms: readonly string[],
   maxChars: number,
+  onSelected?: (revision: string) => void,
 ): string[] {
   if (!worktree || maxChars <= 0 || queryTerms.length === 0) return []
   const loaded = loadGraph(worktree)
@@ -194,5 +197,6 @@ export function queryGraphifySummary(
     lines.push(line)
     total = nextLen
   }
+  if (lines.length) onSelected?.(loaded.revision)
   return lines
 }
