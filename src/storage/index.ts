@@ -1,3 +1,4 @@
+import { createAdmissionTraceStore } from './admission-store.js'
 import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, renameSync, rmSync, unlinkSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { createBackupStore } from './backup-store.js'
@@ -25,6 +26,8 @@ import {
   V7_SCHEMA_OBJECTS,
   V8_SCHEMA_OBJECTS,
   V9_SCHEMA_OBJECTS,
+  V10_SCHEMA_OBJECTS,
+  ADMISSION_SCHEMA_V10,
 } from './schema.js'
 import { wrapBunDatabase, type SqliteDb } from './db.js'
 import { createLeaseStore } from './lease-store.js'
@@ -140,6 +143,20 @@ function isStrictTable(db: DbLike, table: string): boolean {
   }
 }
 
+// Only these four objects are created by V10. Match the full definitions, including
+// enum literals, index direction, types, keys and cascade, against the frozen DDL.
+function checkAdmissionSchema(db: DbLike): boolean {
+  if (!checkObjects(db, V10_SCHEMA_OBJECTS)) return false
+  const statement = queryStmt(db, 'SELECT sql FROM sqlite_schema WHERE name=?')
+  try {
+    return ADMISSION_SCHEMA_V10.split(';').filter(sql => sql.trim()).every(sql => {
+      const name = sql.trim().split(/\s+/)[2].split('(')[0]
+      const row = statement.get(name) as { sql?: string } | undefined
+      return row?.sql?.trim() === sql.trim()
+    })
+  } finally { statement.finalize?.() }
+}
+
 export function checkSchema(db: DbLike): Finding {
   const version = Number(scalar(db, 'PRAGMA user_version'))
   if (version > MIGRATIONS.length) return 'newer schema'
@@ -160,6 +177,7 @@ export function checkSchema(db: DbLike): Finding {
   if (version === 8 && !checkObjects(db, V8_SCHEMA_OBJECTS)) return 'invalid schema'
   if (version === 9 && !checkObjects(db, V9_SCHEMA_OBJECTS)) return 'invalid schema'
 
+  if (version === 10 && !checkAdmissionSchema(db)) return 'invalid schema'
   if (version >= 2) {
     if (!hasColumns(db, 'memories', ['id', 'scope', 'fact', 'revision', 'body', 'active'])) return 'invalid schema'
     if (!hasCheckClauses(db, 'memories', ['check(active in (0,1))'])) return 'invalid schema'
@@ -399,6 +417,7 @@ export async function openStorage() {
     continuity: activeDb ? createContinuityStore(activeDb) : undefined,
     learning: activeDb ? createLearningStore(activeDb) : undefined,
     skills: activeDb ? createSkillStore(activeDb) : undefined,
+    admission: activeDb ? createAdmissionTraceStore(wrapBunDatabase(activeDb)) : undefined,
     metrics: activeDb ? createMetricsStore(wrapBunDatabase(activeDb)) : undefined,
     walPending: () => activeDb ? isWalTruncatePending(wrapBunDatabase(activeDb)) : false,
     sessionPurge: activeDb ? createSessionPurge(wrapBunDatabase(activeDb)) : undefined,

@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { beginAdmission, sessionDigest, type AdmissionTraceBuffer, type TraceInput } from './admission-trace.js'
 import { GLOBAL_SCOPE } from '../storage/scope.js'
 import { computeContextBudget, type ContextBudgetMode } from './budget.js'
 import type { createContextRetriever } from './context.js'
@@ -72,38 +74,58 @@ export function createTurnReferenceCache<T = never>(maxSessions = 64) {
 type Retrieve = ReturnType<typeof createContextRetriever>['retrieveForChat']
 export type TurnAdmission = { trigger: TurnTrigger | 'reused'; sources: readonly ReferenceSource[] }
 
-export function createTurnRetriever(stores: SourceStores, retrieve: Retrieve, onAdmission?: (event: TurnAdmission) => void) {
-  const cache = createTurnReferenceCache<{ mode: ContextBudgetMode; sources: ReferenceSource[] }>(64)
+export function createTurnRetriever(stores: SourceStores & { traceBuffer?: AdmissionTraceBuffer }, retrieve: Retrieve, onAdmission?: (event: TurnAdmission) => void) {
+  const cache = createTurnReferenceCache<{
+    mode: ContextBudgetMode; sources: ReferenceSource[]; turnId: string; queryTermCount: number; userMessageId?: string
+  }>(64)
   function retrieveForTurn(input: Parameters<Retrieve>[0] & {
     worktree: string; sessionId: string; userMessageId?: string; trailingRole?: string
   }) {
     const { projectScope, worktree, sessionId, userMessageId, modelLimits } = input
+    const prior = cache.metadata(sessionId)
+    const sameTurn = prior && (userMessageId ? prior.userMessageId === userMessageId : input.trailingRole !== 'user')
+    const request: TraceInput = { ...input, turnId: sameTurn ? prior.turnId : randomUUID() }
+    const attempt = beginAdmission(stores.traceBuffer, request, stores)
     const readPolicy = () => JSON.stringify([input.destination, input.isApprovedLocal,
       stores.learning?.getSettings(projectScope).localOnlyDisclosure === true,
-      stores.grants.policyRevision(projectScope), stores.grants.policyRevision(GLOBAL_SCOPE)])
-    const budget = (mode: ContextBudgetMode) => JSON.stringify(computeContextBudget({
+      stores.grants.policyRevision(projectScope), stores.grants.policyRevision(GLOBAL_SCOPE),
+      stores.traceBuffer?.sessionGeneration(projectScope, sessionDigest(projectScope, sessionId)),
+      stores.traceBuffer?.sessionGeneration(GLOBAL_SCOPE), input.surfacePolicy, input.holdout, input.userDisabled])
+    const budget = (mode: ContextBudgetMode) => computeContextBudget({
       mode, contextLimit: modelLimits?.context, outputLimit: modelLimits?.output,
-    }))
-    const prior = cache.metadata(sessionId)
-    const key = { sessionId, userMessageId, scopeKey: JSON.stringify([projectScope, worktree]), revisionVector: readPolicy() }
-    const decision = cache.decide({ ...key, budgetKey: budget(prior?.mode ?? 'normal'), trailingRole: input.trailingRole })
-    if (decision.mode === 'reuse' && prior) {
-      const current = sourcesCurrent(stores, input, prior.sources)
-      // A second window may revoke permission during the selected source reads.
-      const policy = readPolicy()
-      if (current && policy === key.revisionVector) {
-        onAdmission?.({ trigger: 'reused', sources: prior.sources })
-        return decision.cachedBlock
+    })
+    try {
+      const key = { sessionId, userMessageId, scopeKey: JSON.stringify([projectScope, worktree]), revisionVector: readPolicy() }
+      const decision = cache.decide({ ...key, budgetKey: JSON.stringify(budget(prior?.mode ?? 'normal')), trailingRole: input.trailingRole })
+      if (decision.mode === 'reuse' && prior) {
+        request.triggerKind = 'reused'
+        attempt.queryTermCount = prior.queryTermCount
+        attempt.budgetTokens = budget(prior.mode).maxTokens
+        const current = sourcesCurrent(stores, input, prior.sources)
+        // A second window may revoke permission during the selected source reads.
+        const policy = readPolicy()
+        if (current && policy === key.revisionVector) {
+          if (attempt.elapsed() > 200) return attempt.finish('skipped_slow', null)
+          attempt.finish('reused', null, prior.sources, decision.cachedBlock)
+          onAdmission?.({ trigger: 'reused', sources: prior.sources })
+          return decision.cachedBlock
+        }
+        key.revisionVector = policy
       }
-      key.revisionVector = policy
+      const trigger = decision.mode === 'reuse' ? 'hard_invalidation' : decision.trigger
+      request.triggerKind = trigger
+      if (trigger === 'new_user_turn' && sameTurn) request.turnId = randomUUID()
+      let sources: ReferenceSource[] = []
+      let mode: ContextBudgetMode = 'normal'
+      const block = retrieve({ ...input, attempt, onRendered: (rendered, budgetMode) => { sources = rendered; mode = budgetMode } })
+      cache.store({ ...key, budgetKey: JSON.stringify(budget(mode)), block,
+        metadata: { mode, sources, turnId: request.turnId!, queryTermCount: attempt.queryTermCount, userMessageId } })
+      onAdmission?.({ trigger, sources })
+      return block
+    } catch (error) {
+      attempt.finish('error', null)
+      throw error
     }
-    const trigger = decision.mode === 'reuse' ? 'hard_invalidation' : decision.trigger
-    let sources: ReferenceSource[] = []
-    let mode: ContextBudgetMode = 'normal'
-    const block = retrieve({ ...input, onRendered: (rendered, budgetMode) => { sources = rendered; mode = budgetMode } })
-    cache.store({ ...key, budgetKey: budget(mode), block, metadata: { mode, sources } })
-    onAdmission?.({ trigger, sources })
-    return block
   }
   return { ...cache, retrieveForTurn }
 }

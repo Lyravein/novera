@@ -1,3 +1,4 @@
+import { purgeFactDecisions } from './admission-store.js'
 import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
@@ -196,6 +197,7 @@ export function forgetFactSql(db: SqliteDb, scope: string, fact: string): boolea
     'SELECT 1 AS one FROM memories WHERE scope=? AND fact=? LIMIT 1',
   ).get(scope, fact)
   if (!exists) return false
+  purgeFactDecisions(db, scope, fact)
   db.run(
     'INSERT OR IGNORE INTO exclusions(scope, source) SELECT scope, source FROM pending WHERE scope=? AND fact=?',
     [scope, fact],

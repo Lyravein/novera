@@ -1,3 +1,5 @@
+import { purgeFactDecisions } from './admission-store.js'
+import { wrapBunDatabase } from './db.js'
 import type { Database } from 'bun:sqlite'
 import { z } from 'zod'
 import { MEMORY_SCHEMA_V2 } from './schema.js'
@@ -17,6 +19,7 @@ type Fact = keyof z.infer<typeof facts>
 type Route = { purpose: 'chat'; model: string; approvedLocalModel: string; scope: string }
 
 export function scopedMemory(db: Database) {
+  const sqlite = wrapBunDatabase(db)
   return (scope: string) => {
     z.uuidv4().parse(scope)
     const epoch = () => db.query<{ epoch: number }, [string]>(
@@ -47,6 +50,9 @@ export function scopedMemory(db: Database) {
           const body = `${fact}: ${value}`
           const latest = db.query<{ revision: number }, [string,string]>(
             'SELECT max(revision) AS revision FROM memories WHERE scope=? AND fact=?').get(scope, fact)?.revision ?? 0
+          if (latest && revision >= latest && db.query(
+            'SELECT 1 FROM memories WHERE scope=? AND fact=? AND active=1 AND (revision<? OR body<>?)',
+          ).get(scope, fact, revision, body)) purgeFactDecisions(sqlite, scope, fact)
           // Equal-order disagreement retires both alternatives until a newer verification.
           db.run(`UPDATE memories SET active=0 WHERE scope=? AND fact=? AND active=1
             AND (revision<? OR (revision=? AND body<>?))`, [scope, fact, revision, revision, body])
@@ -71,6 +77,7 @@ export function scopedMemory(db: Database) {
     }
 
     const forget = db.transaction((fact: Fact) => {
+      purgeFactDecisions(sqlite, scope, fact)
       db.run(`INSERT OR IGNORE INTO exclusions SELECT scope,source FROM pending
         WHERE scope=? AND fact=?`, [scope, fact])
       db.run(`DELETE FROM pending WHERE scope=? AND source IN

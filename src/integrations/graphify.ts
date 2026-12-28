@@ -42,6 +42,7 @@ function loadGraph(worktree: string): CachedGraph | undefined {
   }
   let stat: ReturnType<typeof lstatSync>
   try {
+    if (lstatSync(join(worktree, 'graphify-out')).isSymbolicLink()) return undefined
     stat = lstatSync(graphFile)
   } catch {
     return undefined
@@ -165,6 +166,8 @@ export function queryGraphifySummary(
   queryTerms: readonly string[],
   maxChars: number,
   onSelected?: (revision: string) => void,
+  duplicate?: (body: string) => boolean,
+  onFiltered?: (reason: 'filtered_duplicate' | 'filtered_budget' | 'filtered_coverage') => void,
 ): string[] {
   if (!worktree || maxChars <= 0 || queryTerms.length === 0) return []
   const loaded = loadGraph(worktree)
@@ -182,6 +185,7 @@ export function queryGraphifySummary(
     }
     if (hits > 0) scored.push({ node, hits })
   }
+  if (!scored.length) onFiltered?.('filtered_coverage')
   scored.sort((a, b) => b.hits - a.hits || b.node.neighbors.length - a.node.neighbors.length)
 
   const lines: string[] = []
@@ -190,10 +194,11 @@ export function queryGraphifySummary(
     if (lines.length >= 2) break
     const suffix = node.neighbors.length > 0 ? ` (neighbors: ${node.neighbors.join(', ')})` : ''
     const line = `- [graphify/module] ${node.label}${suffix}`
+    if (lines.includes(line) || duplicate?.(node.label)) { onFiltered?.('filtered_duplicate'); continue }
     const checked = validateMemoryBody(line)
     if (!checked.ok) continue
     const nextLen = total + (lines.length > 0 ? 1 : 0) + line.length
-    if (nextLen > maxChars) continue
+    if (nextLen > maxChars) { onFiltered?.('filtered_budget'); continue }
     lines.push(line)
     total = nextLen
   }

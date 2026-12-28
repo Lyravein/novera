@@ -12,10 +12,12 @@ One-line responsibility index for modules under `src/`:
 - `src/storage/db.ts`: Minimal `SqliteDb` interface and `wrapBunDatabase` adapter decoupling domain stores from `bun:sqlite`.
 - `src/storage/lease-store.ts`: Per-scope SQLite scheduler lease store preventing cross-window maintenance races without starving other scopes.
 - `src/storage/fs-guard.ts`: Cross-platform data/runtime path resolution (`XDG`/`HOME` on Linux, `LOCALAPPDATA`/`USERPROFILE\AppData\Local` on Windows), symlink/reparse-point guards, and POSIX permission/fsync helpers.
-- `src/storage/schema.ts`: Versioned SQLite DDL migrations (v1-v7) and expected schema object lists.
+- `src/storage/schema.ts`: Versioned SQLite DDL migrations (v1-v10) and expected schema object lists.
 - `src/storage/scope.ts`: Internal project UUID resolution from canonical real paths and host project IDs.
 - `src/storage/project-relink.ts`: Candidate discovery and transactional scope migration for moved or renamed project folders.
 - `src/storage/memory.ts`: Scoped observation admission, revision conflict resolution, forget exclusions, and FTS5 retrieval.
+- `src/storage/admission-types.ts`: Closed admission vocabulary, event fields, scoped session digests and auxiliary identifiers.
+- `src/storage/admission-store.ts`: Bounded owner history, deletion barriers and purge of linked project, global and session decisions.
 - `src/storage/opaque-id.ts`: Deterministic memory revision identifiers derived from scope, fact and revision.
 - `src/storage/private-memory.ts`: Explicit user memory CRUD, scored scoped FTS5 search, scoped opaque ID lookup, forget semantics, and scope revision fingerprints.
 - `src/storage/purge.ts`: Transactional session and forget-by-ID cleanup, plus purge hygiene and content-scan exports.
@@ -42,15 +44,16 @@ One-line responsibility index for modules under `src/`:
 - `src/learning/episodes.ts`: Normalized command outcome observation, failure-to-recovery episode capture, and failing-procedure demotion.
 - `src/learning/reflection.ts`: Single-concurrency reflection worker with lease validation, generation checks, and deterministic offline fallback.
 - `src/learning/retention.ts`: Retention sweep wrapper archiving old candidates and purging expired episodes, checkpoints, notices, and jobs.
-- `src/learning/scheduler.ts`: Lease-gated idle retrieval flushes, debounced reflection and periodic retention sweeps.
+- `src/learning/scheduler.ts`: Lease-gated idle retrieval flushes, admission pruning, debounced reflection and periodic retention sweeps.
 - `src/inference/selector.ts`: Reflection model selector enforcing `auto`/`custom`/`local`/`offline` policy and verified-free cost checks.
+- `src/retrieval/admission-trace.ts`: Per-location decision buffer with bounded pending reads, source and session validation, and post-commit acknowledgement.
 - `src/retrieval/budget.ts`: Dynamic context token/char budget computation from active model context/output limits and resume mode.
 - `src/retrieval/ranking.ts`: Per-scope BM25 normalization, coverage and relevance filtering, deduplication and labeled lexical miss classification.
 - `src/retrieval/proactive.ts`: Select procedure suggestions and conflict notices, deduplicate pending and stored notices, and buffer rendered notices.
 - `src/retrieval/query.ts`: User objective extraction, English/Indonesian alias expansion, and bounded whole-instruction selection and canonical reference rendering.
 - `src/retrieval/turn-cache.ts`: Bounded per-location turn admission, frozen references and abstentions, invalidation and reuse decisions.
 - `src/retrieval/reference-sources.ts`: Ephemeral rendered source identities, bounded revision checks and grant revalidation for reuse.
-- `src/retrieval/context.ts`: Scoped FTS5 and continuity retrieval gated by `canDisclose`, model budget, and revision/policy rechecks.
+- `src/retrieval/context.ts`: Policy-gated selection of memory, checkpoint, proactive, companion and Graphify sources with final rendered decisions.
 - `src/continuity/checkpoint.ts`: Secret-filtered manual and automated checkpoint drafting, compaction staging, and stale-handoff formatting.
 - `src/continuity/bootstrap.ts`: Bounded 30-day historical import runner with cursor persistence, fork deduplication, exclusion checks, and load deferral.
 - `src/backup/zip.ts`: Zero-dependency ZIP writer/reader with CRC-32, bounds, and zip-slip/zip-bomb rejection.

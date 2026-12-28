@@ -391,7 +391,7 @@ test('revalidation checks rendered auxiliary sources without selecting them agai
   mkdirSync(join(dir, 'graphify-out'))
   const graph = join(dir, 'graphify-out', 'graph.json')
   writeFileSync(graph, JSON.stringify({ nodes: [{ id: 'pytest' }] }))
-  await prompt('u1')
+  await prompt('u1', 'pytest runner ' + marker)
   const first = await request()
   assert.match(first, /handoff\/open/)
   assert.match(first, /Extra guidance/)

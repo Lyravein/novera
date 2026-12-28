@@ -1,3 +1,4 @@
+import { purgeAuxiliaryDecision } from './admission-store.js'
 import { scrubOperationalLogs } from '../diagnostics/logger.js'
 import { removePublishedSkill, removeStagedSkillFiles } from '../skills/publisher.js'
 import type { SqliteDb } from './db.js'
@@ -33,6 +34,9 @@ function deleteGenericMatches(
   let deleted = 0
   for (const row of rows) {
     if (!rowMatches(row, needleLower)) continue
+    if (typeof row.id === 'string' && (table === 'checkpoints' || table === 'skill_companions')) {
+      purgeAuxiliaryDecision(db, scope, table === 'checkpoints' ? 'checkpoint' : 'companion', row.id)
+    }
     const res = db.run(`DELETE FROM ${table} WHERE rowid=?`, [row.__rowid as number])
     deleted += res.changes
   }
@@ -183,6 +187,7 @@ export function purgeByContentScan(
     const matchedProcedures = procedureRows.filter((row) => rowMatches(row, needleLower))
     for (const row of matchedProcedures) {
       if (typeof row.id !== 'string') continue
+      purgeAuxiliaryDecision(db, scope, 'proactive', row.id)
       db.run('DELETE FROM procedure_evidence WHERE scope=? AND procedure_id=?', [scope, row.id])
       db.run('DELETE FROM procedures WHERE scope=? AND id=?', [scope, row.id])
     }

@@ -1,3 +1,4 @@
+import { hasSessionDecisions, purgeAuxiliaryDecision, purgeSessionDecisions } from './admission-store.js'
 import { reconcileRemovedEvidence } from './learning-procedures.js'
 import type { SqliteDb } from './db.js'
 import type { LearningStore } from './learning-store.js'
@@ -79,6 +80,7 @@ function scrubCheckpointFactRefs(db: SqliteDb, scope: string, fact: string): voi
     if (!Array.isArray(refs)) continue
     const next = refs.filter((ref) => ref !== fact && ref !== prefixed)
     if (next.length === refs.length) continue
+    purgeAuxiliaryDecision(db, scope, 'checkpoint', row.id)
     db.run('UPDATE checkpoints SET memory_refs=? WHERE scope=? AND id=?', [
       JSON.stringify(next),
       scope,
@@ -165,6 +167,7 @@ export function purgeByFactId(
         'SELECT id, status FROM procedures WHERE scope=?',
       ).all(scope)) {
         if (beforeStatuses.get(row.id) !== 'invalidated' && row.status === 'invalidated') {
+          purgeAuxiliaryDecision(db, scope, 'proactive', row.id)
           invalidatedProcedures++
         }
       }
@@ -201,6 +204,7 @@ export function purgeSessionArtifacts(db: SqliteDb, scope: string, sessionId: st
   const params = [scope, sessionId]
   db.exec('PRAGMA secure_delete=ON')
   const counts = db.runImmediate(() => {
+    purgeSessionDecisions(db, scope, sessionId)
     const deletedCheckpoints = db.run('DELETE FROM checkpoints WHERE scope=? AND session_id=?', params).changes
     const deletedEpisodes = db.run('DELETE FROM episodes WHERE scope=? AND task_key=?', params).changes
     const cancelledJobs = db.run(
@@ -213,6 +217,7 @@ export function purgeSessionArtifacts(db: SqliteDb, scope: string, sessionId: st
       'SELECT DISTINCT procedure_id FROM procedure_evidence WHERE scope=? AND task_key=?',
     ).all(...params)
     db.run('DELETE FROM procedure_evidence WHERE scope=? AND task_key=?', params)
+    for (const row of affected) purgeAuxiliaryDecision(db, scope, 'proactive', row.procedure_id)
     reconcileRemovedEvidence(db, scope, affected, Date.now())
     return { deletedCheckpoints, deletedEpisodes, cancelledJobs }
   })
@@ -225,7 +230,7 @@ export function createSessionPurge(db: SqliteDb) {
       return Boolean(db.query(
         `SELECT 1 FROM checkpoints WHERE scope=? AND worktree=? AND session_id=?
          UNION ALL SELECT 1 FROM episodes WHERE scope=? AND worktree=? AND task_key=? LIMIT 1`,
-      ).get(scope, worktree, sessionId, scope, worktree, sessionId))
+      ).get(scope, worktree, sessionId, scope, worktree, sessionId)) || hasSessionDecisions(db, scope, sessionId)
     },
     purge: (scope: string, sessionId: string) => purgeSessionArtifacts(db, scope, sessionId),
   }

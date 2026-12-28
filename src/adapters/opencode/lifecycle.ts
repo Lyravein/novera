@@ -14,6 +14,7 @@ import {
   isSuccessfulToolResult,
 } from '../../learning/capture.js'
 import { observeCommandOutcome } from '../../learning/episodes.js'
+import { sessionDigest, type AdmissionTraceBuffer } from '../../retrieval/admission-trace.js'
 import { createContextRetriever } from '../../retrieval/context.js'
 import { createTurnRetriever, type TurnAdmission } from '../../retrieval/turn-cache.js'
 import { GLOBAL_SCOPE } from '../../storage/scope.js'
@@ -51,6 +52,7 @@ export async function attachLifecycleHooks(deps: {
   learning?: LearningStore
   skills?: SkillStore
   metrics?: MetricsStore
+  traceBuffer?: AdmissionTraceBuffer
   companionsReady?: () => boolean
   onIdle?: (reason: 'execution-idle' | 'recovery') => void
   onAdmission?: (event: TurnAdmission) => void
@@ -62,7 +64,7 @@ export async function attachLifecycleHooks(deps: {
   activeExecutionCount(): number
   eventStreamState(): 'active' | 'dead' | 'unavailable'
 }> {
-  const { ctx, scope, memory, privateStore, grants, continuity, learning, skills, metrics, companionsReady, onIdle, onDiagnostic } = deps
+  const { ctx, scope, memory, privateStore, continuity, learning, traceBuffer, onIdle, onDiagnostic } = deps
   const emitDiag = (code: string, error?: unknown) => {
     if (onDiagnostic) onDiagnostic('lifecycle', code, error)
     else logDiagnostic('lifecycle', code, error)
@@ -71,7 +73,7 @@ export async function attachLifecycleHooks(deps: {
     return { invalidateScope() {}, flushPendingRetrievalBuffers() {}, async dispose() {}, activeExecutionCount: () => 0, eventStreamState: () => 'unavailable' }
   }
 
-  const retriever = createContextRetriever({ privateStore, grants, continuity, learning, skills, metrics, companionsReady })
+  const retriever = createContextRetriever(deps)
   const turns = createTurnRetriever(deps, retriever.retrieveForChat, deps.onAdmission)
   const scopedMem = memory(scope.id)
   const activeExecutions = new Set<string>()
@@ -83,6 +85,9 @@ export async function attachLifecycleHooks(deps: {
   const ac = new AbortController()
   const deleted = new Set<string>()
   const sessions = new Map<string, { purged: boolean }>()
+  function generation(id: string) {
+    return traceBuffer?.sessionGeneration(scope.id, sessionDigest(scope.id, id))
+  }
   function sessionToken(id: string) {
     let token = sessions.get(id)
     if (!token) {
@@ -201,15 +206,22 @@ export async function attachLifecycleHooks(deps: {
       const id = event.sessionID
       if (ac.signal.aborted || deleted.has(id)) return
       const token = sessionToken(id)
-      if (token.purged || !(await ownsSession(id)) || sessions.get(id) !== token) return
+      const before = generation(id)
+      if (token.purged) return
+      if (!(await ownsSession(id))) { traceBuffer?.scopeUnknown(); return }
+      if (sessions.get(id) !== token || generation(id) !== before) return
       const { text: queryText, id: userMessageId } = latestUserObjective(event.messages)
       const destination = [event.model.providerID, event.model.id].join('/')
       const isApprovedLocal = await isLocalProvider(event.model.providerID)
+      if (sessions.get(id) !== token || generation(id) !== before) return
       const modelLimits = await resolveModelLimits(event.model.providerID, event.model.id)
-      if (sessions.get(id) !== token || !(await ownsSession(id)) || sessions.get(id) !== token) return
+      if (sessions.get(id) !== token || generation(id) !== before) return
+      if (!(await ownsSession(id))) { traceBuffer?.scopeUnknown(); return }
+      if (sessions.get(id) !== token || generation(id) !== before) return
       trackSession(id, { goal: queryText || undefined, modelId: destination })
       const block = turns.retrieveForTurn({
         trailingRole: event.messages.at(-1)?.role,
+        contextLines: event.system.flatMap(part => part.type === 'text' ? part.text.split(/\r?\n/) : []),
         userMessageId,
         projectScope: scope.id,
         worktree: scope.directory,
@@ -219,12 +231,12 @@ export async function attachLifecycleHooks(deps: {
         isApprovedLocal,
         modelLimits,
       })
-      if (block) {
+      if (block && generation(id) === before) {
         event.system.push({ type: 'text', text: block })
       }
     } catch (error) {
       // Keep chat responsive on lookup or retrieval failure.
-      emitDiag('context_hook_failed', error)
+      emitDiag('context_hook_failed')
     }
   })
 
@@ -310,10 +322,10 @@ export async function attachLifecycleHooks(deps: {
           if (ev.type === 'session.deleted' || ev.type === 'session.revert.committed') {
             const id = ev.data.sessionID
             if (!(await ownsSession(id, true)) || ac.signal.aborted) continue
+            deps.sessionPurge?.purge(scope.id, id)
             if (ev.type === 'session.deleted') deleted.add(id)
             discard(id)
             sessionToken(id).purged = true
-            deps.sessionPurge?.purge(scope.id, id)
           } else if (ev.type === 'session.shell.ended') {
             const token = sessionToken(ev.data.sessionID)
             if (token.purged) continue

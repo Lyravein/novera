@@ -1,3 +1,5 @@
+import { purgeScopeDecisions } from './admission-store.js'
+import { wrapBunDatabase } from './db.js'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import type { Database } from 'bun:sqlite'
@@ -398,8 +400,9 @@ export function relinkProjectScope(
         if (res.changes > 0) migratedCheckpoints++
       }
 
+      purgeScopeDecisions(wrapBunDatabase(db), fromScopeId, true)
       for (const table of [
-        'memories', 'memory_meta', 'observations', 'pending', 'exclusions',
+        'retrieval_metrics', 'memories', 'memory_meta', 'observations', 'pending', 'exclusions',
         'procedures', 'skills', 'skill_companions', 'episodes', 'checkpoints',
         'learning_jobs', 'proactive_notices', 'learning_settings', 'skill_settings',
         'generations',

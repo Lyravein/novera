@@ -176,6 +176,29 @@ CREATE TABLE restore_exclusions(
   PRIMARY KEY(scope, content_sha256)
 ) STRICT;`
 
+export const ADMISSION_SCHEMA_V10 = `
+CREATE TABLE admission_events(
+  id TEXT PRIMARY KEY, scope TEXT NOT NULL, session_hash TEXT NOT NULL, turn_id TEXT NOT NULL,
+  trigger_kind TEXT NOT NULL CHECK(trigger_kind IN ('first_turn','new_user_turn','post_compaction','scope_shift','budget_shift','hard_invalidation','reused')),
+  outcome TEXT NOT NULL CHECK(outcome IN ('injected','abstained','reused','skipped_slow','error')),
+  abstain_reason TEXT CHECK(abstain_reason IN ('no_candidates','below_threshold','duplicate_of_context','already_known','gate_blocked',
+    'budget_too_small','conflicted_only','scope_unknown','user_disabled','holdout','no_intent','disabled_by_policy')),
+  query_term_count INTEGER NOT NULL, candidate_count INTEGER NOT NULL, selected_count INTEGER NOT NULL,
+  estimated_tokens INTEGER NOT NULL, budget_tokens INTEGER NOT NULL, latency_ms INTEGER NOT NULL,
+  injection_position TEXT NOT NULL CHECK(injection_position IN ('system','user_tail')), created_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX admission_events_scope_created ON admission_events(scope, created_at DESC, id DESC);
+CREATE TABLE admission_items(
+  event_id TEXT NOT NULL, source_scope TEXT NOT NULL, opaque_id TEXT NOT NULL,
+  surface TEXT NOT NULL CHECK(surface IN ('memory','checkpoint','proactive','companion','graphify')),
+  decision TEXT NOT NULL CHECK(decision IN ('injected','filtered_threshold','filtered_coverage','filtered_budget',
+    'filtered_grant','filtered_duplicate','filtered_revision')),
+  score REAL, rank_pos INTEGER,
+  PRIMARY KEY(event_id, surface, opaque_id),
+  FOREIGN KEY(event_id) REFERENCES admission_events(id) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX admission_items_source ON admission_items(source_scope, opaque_id);`
+
 export const MIGRATIONS = [
   V1_MIGRATIONS_SQL,
   MEMORY_SCHEMA_V2,
@@ -186,6 +209,7 @@ export const MIGRATIONS = [
   METRICS_SCHEMA_V7,
   META_AND_LEASES_SCHEMA_V8,
   PURGE_SCHEMA_V9,
+  ADMISSION_SCHEMA_V10,
 ] as const
 
 export const V2_SCHEMA_OBJECTS = [
@@ -257,4 +281,12 @@ export const V8_SCHEMA_OBJECTS = [
 export const V9_SCHEMA_OBJECTS = [
   ...V8_SCHEMA_OBJECTS,
   'restore_exclusions',
+] as const
+
+export const V10_SCHEMA_OBJECTS = [
+  ...V9_SCHEMA_OBJECTS,
+  'admission_events',
+  'admission_events_scope_created',
+  'admission_items',
+  'admission_items_source',
 ] as const

@@ -1,3 +1,4 @@
+import { auxiliaryId } from '../../dist/storage/admission-types.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import {
@@ -26,6 +27,10 @@ import {
 } from '../../dist/storage/purge.js'
 import { MIGRATIONS } from '../../dist/storage/schema.js'
 import { createSkillStore } from '../../dist/storage/skill-store.js'
+import { createAdmissionTraceBuffer } from '../../dist/retrieval/admission-trace.js'
+import { admissionEvent } from './admission-fixture.js'
+import { createAdmissionTraceStore } from '../../dist/storage/admission-store.js'
+import { createSessionPurge } from '../../dist/storage/purge.js'
 import { seedSurfaces } from './purge-canary-surfaces.js'
 
 const tag = (name) => 'SYNTH_CANARY_ALPHA1B_' + name
@@ -60,7 +65,7 @@ function fixture(t) {
     raw.prepare('INSERT INTO novera_migrations VALUES (?, unixepoch())').run(index + 1)
     raw.exec('PRAGMA user_version=' + (index + 1))
   }
-  assert.equal(raw.prepare('PRAGMA user_version').get().user_version, 9)
+  assert.equal(raw.prepare('PRAGMA user_version').get().user_version, 10)
   const scope = randomUUID()
   const other = randomUUID()
   let depth = 0
@@ -250,8 +255,11 @@ test('default edit removes old bytes without a later purge', (t) => {
   const marker = tag('redactcanary')
   const { item } = env.approve(remember(marker))
   assertPlanted(env, marker)
+  const admission = createAdmissionTraceStore(env.db)
+  admission.recordBatch([admissionEvent(env.scope, item)])
   const body = 'Redacted project note'
   env.approve({ type: 'edit', fact: item.fact, body })
+  assert.deepEqual(admission.listRecent(env.scope), [])
   assertClean(env, marker, (raw) => {
     const rows = raw.prepare('SELECT * FROM memories WHERE fact=?').all(item.fact)
     assert.equal(rows.length, 1)
@@ -267,11 +275,14 @@ test('content scan removes the entire fact when only an inactive revision matche
   assertPlanted(env, marker)
   privateStore.runImmediate(() => privateStore.edit(scope, item.fact, 'Revised note', Date.now(), { redactPrevious: false }))
   assert.equal(raw.prepare('SELECT active FROM memories WHERE body=?').get(marker).active, 0)
+  const admission = createAdmissionTraceStore(env.db)
+  admission.recordBatch([admissionEvent(scope, item), admissionEvent(scope, privateStore.getByFact(scope, item.fact))])
   const local = approve(remember('Preserved local note')).item
   const foreign = approve(remember('Preserved foreign note'), other).item
   const { purgedContent } = approve(scan(marker))
   assert.equal(purgedContent.deletedMemories, 1)
   assert.equal(purgedContent.recordedTombstones, 2)
+  assert.deepEqual(admission.listRecent(scope), [])
   assert.equal(purgedContent.walPending, false)
   assertClean(env, marker, (connection) => {
     assert.equal(connection.prepare('SELECT count(*) AS n FROM memories WHERE fact=?').get(item.fact).n, 0)
@@ -464,4 +475,105 @@ test('outdated artifact approval rejects changes to the previewed files and glob
   approve(forget(foreign.fact), other)
   assert.deepEqual(second.commit(), { ok: false, code: 'stale' })
   assert.ok([old, added].every(existsSync))
+})
+
+function otherWindow(env) {
+  const raw = env.connect()
+  const db = {
+    query: sql => raw.prepare(sql), run: (sql, params = []) => raw.prepare(sql).run(...params),
+    exec: sql => raw.exec(sql),
+    runImmediate(fn) {
+      raw.exec('BEGIN IMMEDIATE')
+      try {
+        const result = fn()
+        raw.exec('COMMIT')
+        return result
+      } catch (error) {
+        raw.exec('ROLLBACK')
+        throw error
+      }
+    },
+  }
+  return { db, admission: createAdmissionTraceStore(db), raw }
+}
+
+test('source purge drops pending and persisted events across windows only after commit', (t) => {
+  const env = fixture(t)
+  const { scope, other, approve } = env
+  const marker = tag('admissioncanary')
+  const { item } = approve(remember(marker))
+  const { db, raw, admission } = otherWindow(env)
+  const queue = createAdmissionTraceBuffer(admission)
+  const event = admissionEvent(scope, item)
+  const control = admissionEvent(other)
+  db.runImmediate(() => admission.recordBatch([event, control]))
+  queue.push(admissionEvent(scope, item))
+  env.rollback(forget(item.fact))
+  assert.equal(queue.snapshotPending(scope).length, 1)
+  assert.deepEqual(admission.listRecent(scope), [event])
+  approve(forget(item.fact))
+  assert.deepEqual(queue.snapshotPending(scope), [])
+  queue.flush(db.runImmediate)
+  assert.deepEqual(admission.listRecent(scope), [])
+  assert.deepEqual(admission.listRecent(other), [control])
+  assert.equal(tableContains(raw, 'admission_items', item.opaqueId), false)
+  assertClean(env, marker, connection => {
+    assert.equal(tableContains(connection, 'admission_items', item.opaqueId), false)
+  }, { extra: [item.opaqueId, event.id] })
+})
+
+test('global forget, replace with identical revision, and trace-only session purge fence old batches', (t) => {
+  const env = fixture(t)
+  const { scope, other, db, privateStore, backupStore } = env
+  const second = otherWindow(env)
+  const store = second.admission
+  const queue = createAdmissionTraceBuffer(store)
+  const global = privateStore.remember('global', { kind: 'note', body: 'Shared note' })
+  const local = privateStore.remember(scope, { kind: 'note', body: 'Local note' })
+  const control = admissionEvent(scope, local)
+  store.recordBatch([control, admissionEvent(scope, global), admissionEvent(other, global)])
+  queue.push(admissionEvent(scope, global))
+  db.runImmediate(() => privateStore.forget('global', global.fact))
+  assert.deepEqual(store.listRecent(scope), [control])
+  assert.deepEqual(store.listRecent(other), [])
+  assert.deepEqual(queue.snapshotPending(scope), [])
+  queue.push(admissionEvent(scope, local))
+  const records = backupStore.exportScope(scope).memories
+  db.runImmediate(() => backupStore.applyRestore({ scope, mode: 'replace', records }))
+  assert.equal(privateStore.getByFact(scope, local.fact).opaqueId, local.opaqueId)
+  assert.deepEqual(queue.snapshotPending(scope), [])
+  const session = createSessionPurge(db)
+  const id = 'trace-session'
+  store.recordBatch([admissionEvent(scope, undefined, id)])
+  queue.push(admissionEvent(scope, undefined, id))
+  assert.equal(session.hasArtifacts(scope, env.dir, id), true)
+  assert.equal(session.hasArtifacts(other, env.dir, id), false)
+  session.purge(scope, id)
+  assert.equal(session.hasArtifacts(scope, env.dir, id), false)
+  assert.deepEqual(queue.snapshotPending(scope), [])
+  queue.flush(second.db.runImmediate)
+  assert.deepEqual(store.listRecent(scope), [])
+  assert.equal(JSON.stringify(env.raw.prepare('SELECT * FROM novera_meta').all()).includes(id), false)
+})
+
+test('admission storage refuses unscoped, raw, and foreign identifiers, and removes auxiliary references', t => {
+  const env = fixture(t)
+  const { scope, other, db, raw } = env
+  const store = createAdmissionTraceStore(db)
+  const event = admissionEvent(scope, { scope, opaqueId: 'm_1234567890' })
+  for (const fields of [{ scope: 'global' }, { id: 'text' }, { sessionHash: 'raw' }, { turnId: 'raw' },
+    { abstainReason: 'text' }, { items: [{ ...event.items[0], sourceScope: other }] },
+    { items: [{ ...event.items[0], opaqueId: 'raw' }] }]) {
+    assert.throws(() => db.runImmediate(() => store.recordBatch([{ ...event, ...fields }])))
+  }
+  assert.deepEqual(store.listRecent(scope), [])
+  const marker = tag('auxiliary')
+  const id = randomUUID()
+  raw.prepare("INSERT INTO skill_companions VALUES(?,?,?,?,?,?,'active',1,1)").run(id, scope, 'test', 'test', marker, '[]')
+  const item = { ...event.items[0], surface: 'companion', opaqueId: auxiliaryId(scope, 'companion', id) }
+  store.recordBatch([{ ...event, items: [item] }])
+  assert.equal(store.listRecent(scope).length, 1)
+  purgeByContentScan({ db }, scope, marker)
+  assert.deepEqual(store.listRecent(scope), [])
+  assertClean(env, marker, () => {}, { extra: [item.opaqueId] })
 })

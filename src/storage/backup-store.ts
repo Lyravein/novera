@@ -1,3 +1,4 @@
+import { purgeScopeDecisions } from './admission-store.js'
 import type { Database } from 'bun:sqlite'
 import { wrapBunDatabase } from './db.js'
 import type { MemoryKind } from './private-memory.js'
@@ -184,6 +185,7 @@ export function createBackupStore(
     const snapshotFile = deps.preRestoreSnapshot()
 
     if (mode === 'replace') {
+      purgeScopeDecisions(wrapBunDatabase(db), scope)
       db.run('DELETE FROM memories WHERE scope=?', [scope])
       db.run('DELETE FROM memory_meta WHERE scope=?', [scope])
       db.run('DELETE FROM pending WHERE scope=?', [scope])

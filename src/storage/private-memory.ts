@@ -1,3 +1,4 @@
+import { purgeFactDecisions } from './admission-store.js'
 import { randomUUID } from 'node:crypto'
 import type { Database } from 'bun:sqlite'
 import { wrapBunDatabase } from './db.js'
@@ -194,6 +195,7 @@ export function createPrivateStore(db: Database) {
     const nextRevision = current.revision + 1
     const redactPrevious = opts?.redactPrevious !== false
     if (redactPrevious) db.exec('PRAGMA secure_delete=ON')
+    purgeFactDecisions(sqlite, scope, fact)
     db.run('UPDATE memories SET active=0 WHERE scope=? AND fact=? AND active=1', [scope, fact])
     const result = db.run(
       'INSERT INTO memories(scope, fact, revision, body, active) VALUES(?,?,?,?,1)',
@@ -239,6 +241,7 @@ export function createPrivateStore(db: Database) {
     const exists = db.query('SELECT 1 FROM memories WHERE scope=? AND fact=? LIMIT 1').get(scope, fact)
     if (!exists) return false
     db.exec('PRAGMA secure_delete=ON')
+    purgeFactDecisions(sqlite, scope, fact)
     db.run(
       'INSERT OR IGNORE INTO exclusions SELECT scope, source FROM pending WHERE scope=? AND fact=?',
       [scope, fact],

@@ -34,7 +34,7 @@ test('migration v9 adds restore_exclusions and checkSchema inspects columns, pri
   const db = wrapBunDatabase(shim)
   try {
     db.exec('PRAGMA application_id=0x4e4f5641; PRAGMA foreign_keys=ON;')
-    assert.equal(MIGRATIONS.length, 9)
+    assert.equal(MIGRATIONS.slice(0, 9).length, 9)
     for (let i = 0; i < 9; i++) {
       db.exec(MIGRATIONS[i])
       db.run('INSERT INTO novera_migrations VALUES(?, 1000)', [i + 1])
@@ -126,4 +126,42 @@ test('pruneSnapshots keeps bounded snapshots, removes partials, and never delete
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('V10 validates the full trace schema, preserves V9 evidence and rolls back cleanly', () => {
+  const raw = new DatabaseSync(':memory:')
+  const db = createShim(raw)
+  try {
+    assert.equal(MIGRATIONS.length, 10)
+    raw.exec('PRAGMA application_id=0x4e4f5641; PRAGMA foreign_keys=ON;')
+    for (const [i, sql] of MIGRATIONS.slice(0, 9).entries()) {
+      raw.exec(sql)
+      db.run('INSERT INTO novera_migrations VALUES(?,1000)', [i + 1])
+    }
+    raw.exec(`PRAGMA user_version=9; INSERT INTO memories VALUES(1,'s','f',1,'cedar',1);
+      INSERT INTO observations VALUES('s','o','t'); INSERT INTO evidence VALUES('s','o',1);
+      INSERT INTO restore_exclusions VALUES('s','h','f',1)`)
+    assert.equal(checkSchema(db), 'ok')
+    const ledger = 'INSERT INTO novera_migrations VALUES(10, unixepoch()); PRAGMA user_version=10'
+    for (const [target, replacement] of [[' STRICT', ''], ['ON DELETE CASCADE', ''],
+      ['PRIMARY KEY(event_id, surface, opaque_id)', 'PRIMARY KEY(event_id, opaque_id)'],
+      ['filtered_revision', 'other'], ['created_at DESC', 'created_at ASC'], ['budget_tokens', 'other_budget']]) {
+      raw.exec('BEGIN')
+      raw.exec(MIGRATIONS[9].replace(target, replacement))
+      raw.exec(ledger)
+      assert.equal(checkSchema(db), 'invalid schema', target)
+      raw.exec('ROLLBACK')
+      assert.equal(checkSchema(db), 'ok')
+      assert.equal(raw.prepare('PRAGMA user_version').get().user_version, 9)
+    }
+    raw.exec(MIGRATIONS[9])
+    raw.exec(ledger)
+    assert.equal(checkSchema(db), 'ok')
+    assert.equal(raw.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
+    assert.deepEqual(raw.prepare('PRAGMA foreign_key_check').all(), [])
+    assert.equal(raw.prepare("SELECT count(*) n FROM evidence JOIN memory_fts ON memory_fts.rowid=memory WHERE memory_fts MATCH 'cedar'").get().n, 1)
+    assert.equal(raw.prepare('SELECT count(*) n FROM restore_exclusions').get().n, 1)
+    raw.exec('DROP INDEX admission_events_scope_created')
+    assert.equal(checkSchema(db), 'invalid schema')
+  } finally { raw.close() }
 })

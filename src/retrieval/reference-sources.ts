@@ -9,7 +9,8 @@ import type { SkillStore } from '../storage/skill-store.js'
 export type ReferenceSource = { scope: string; dataClass: DataClass } & (
   | { surface: 'memory'; fact: string; opaqueId: string; revision: number; signature: string }
   | { surface: 'checkpoint'; id: string; revision: number; signature: string; activeRefs: string[] }
-  | { surface: 'proactive' | 'companion'; id: string; signature: string }
+  | { surface: 'proactive'; id: string; signature: string }
+  | { surface: 'companion'; id: string; targetSkillId: string; signature: string }
   | { surface: 'graphify'; signature: string }
 )
 
@@ -58,7 +59,7 @@ export function sourcesCurrent(stores: SourceStores, input: {
       case 'proactive':
         return sourceSignature(stores.learning?.getProcedure(scope, source.id)) === signature
       case 'companion':
-        return (stores.companionsReady?.() ?? true) && sourceSignature(stores.skills?.getCompanion(scope, source.id)) === signature
+        return (stores.companionsReady?.() ?? true) && sourceSignature(stores.skills?.getCompanion(scope, source.targetSkillId)) === signature
       case 'graphify':
         return graphifyRevision(input.worktree) === signature
     }

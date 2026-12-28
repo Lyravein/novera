@@ -1,3 +1,4 @@
+import { createAdmissionTraceStore } from './admission-store.js'
 import { randomUUID } from 'node:crypto'
 import type { SqliteDb } from './db.js'
 import { isValidScope } from './scope.js'
@@ -66,10 +67,10 @@ function percentile(sorted: readonly number[], p: number): number {
   return sorted[idx]
 }
 
-type TimedSample = RetrievalSampleInput & { nowMs: number }
+type TimedSample = RetrievalSampleInput & { nowMs: number; locationGeneration?: string }
 export type MetricsBuffer = ReturnType<typeof createMetricsBuffer>
 
-export function createMetricsBuffer(store: Pick<MetricsStore, 'recordSamplesBatch' | 'pruneMetrics'>) {
+export function createMetricsBuffer(store: Pick<MetricsStore, 'recordSamplesBatch' | 'pruneMetrics'> & Partial<Pick<MetricsStore, 'locationGeneration'>>) {
   const pending = new Set<TimedSample>()
   let overflow = 0
 
@@ -78,7 +79,7 @@ export function createMetricsBuffer(store: Pick<MetricsStore, 'recordSamplesBatc
       pending.delete(pending.values().next().value!)
       overflow++
     }
-    pending.add({ ...input, nowMs })
+    pending.add({ ...input, nowMs, locationGeneration: store.locationGeneration?.(input.scope) })
   }
 
   function snapshot() {
@@ -102,6 +103,7 @@ export function createMetricsBuffer(store: Pick<MetricsStore, 'recordSamplesBatc
 export type MetricsStore = ReturnType<typeof createMetricsStore>
 
 export function createMetricsStore(db: SqliteDb) {
+  const { locationGeneration } = createAdmissionTraceStore(db)
   function assertScope(scope: string): void {
     if (!isValidScope(scope)) throw new Error('Invalid scope')
   }
@@ -137,8 +139,13 @@ export function createMetricsStore(db: SqliteDb) {
 
   function recordSamplesBatch(samples: readonly TimedSample[], transaction = db.runImmediate): number {
     return transaction(() => {
-      for (const sample of samples) recordRetrievalSample(sample, sample.nowMs)
-      return samples.length
+      let count = 0
+      for (const sample of samples) {
+        if (sample.locationGeneration !== undefined && sample.locationGeneration !== locationGeneration(sample.scope)) continue
+        recordRetrievalSample(sample, sample.nowMs)
+        count++
+      }
+      return count
     })
   }
 
@@ -219,6 +226,7 @@ export function createMetricsStore(db: SqliteDb) {
   }
 
   return {
+    locationGeneration,
     recordRetrievalSample,
     recordSamplesBatch,
     pruneMetrics,
