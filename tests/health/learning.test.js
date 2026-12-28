@@ -10,6 +10,12 @@ import { selectProactiveLines } from '../../dist/retrieval/proactive.js'
 import { createLearningStore } from '../../dist/storage/learning-store.js'
 import { MIGRATIONS } from '../../dist/storage/schema.js'
 
+function completeReflection(id, owner, input) {
+  this.upsertProcedureWithEvidence(input)
+  this.finishJob(input.scope, id, owner, { status: 'completed' })
+  return true
+}
+
 test('isVerifiedFreeModel and selectReflectionModel enforce cost and policy boundaries', () => {
   assert.equal(isVerifiedFreeModel({ cost: undefined }), false)
   assert.equal(isVerifiedFreeModel({ cost: [] }), false)
@@ -103,6 +109,7 @@ test('reflection worker avoids fabricating evidence on retry and respects genera
       localOnlyDisclosure: false,
       updatedAt: 0,
     }),
+    completeReflection,
     claimNextJob: (_s, owner) => {
       const j = jobs.find((x) => (x.status === 'queued' || x.status === 'deferred') && x.attempts < x.maxAttempts)
       if (!j) return undefined
@@ -258,6 +265,7 @@ test('reflection worker enforces localOnlyDisclosure and defers cleanly on listC
       localOnlyDisclosure: true,
       updatedAt: 0,
     }),
+    completeReflection,
     claimNextJob: (_s, owner) => {
       const j = jobs.find((x) => (x.status === 'queued' || x.status === 'deferred') && x.attempts < x.maxAttempts)
       if (!j) return undefined
@@ -386,6 +394,7 @@ test('reflection worker rejects unsafe model guidance and falls back to determin
   ]
 
   const learning = {
+    completeReflection,
     claimNextJob: () => {
       const j = jobs.find((x) => x.status === 'queued')
       if (!j) return undefined

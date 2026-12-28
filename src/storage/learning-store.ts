@@ -274,6 +274,24 @@ export function createLearningStore(db: Database) {
     }).immediate()
   }
 
+  function completeReflection(
+    jobId: string,
+    leaseOwner: string,
+    input: Parameters<typeof procOps.upsertProcedureWithEvidence>[0],
+    nowMs: number,
+  ): boolean {
+    return db.transaction(() => {
+      const owned = db.query(
+        `SELECT 1 FROM learning_jobs WHERE scope=? AND id=? AND status='leased'
+         AND lease_owner=? AND lease_expires_at>?`,
+      ).get(input.scope, jobId, leaseOwner, nowMs)
+      if (!owned) return false
+      procOps.upsertProcedureWithEvidence(input)
+      finishJob(input.scope, jobId, leaseOwner, { status: 'completed', lastErrorCode: null, nowMs })
+      return true
+    }).immediate()
+  }
+
   function finishJob(
     scope: string,
     jobId: string,
@@ -387,6 +405,7 @@ export function createLearningStore(db: Database) {
     invalidateProcedure: procOps.invalidateProcedure,
     enqueueJob,
     claimNextJob,
+    completeReflection,
     finishJob,
     listJobs,
     hasProactiveNotice,

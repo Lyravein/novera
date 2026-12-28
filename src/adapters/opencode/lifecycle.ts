@@ -3,6 +3,7 @@ import type { Plugin } from '@opencode/plugin'
 import {
   buildAutomatedCheckpointDraft,
   extractCompactionDraft,
+  summarizeObjectiveCategories,
   type SanitizedCheckpointDraft,
 } from '../../continuity/checkpoint.js'
 import { isLoopbackUrl } from '../../control/client.js'
@@ -39,6 +40,10 @@ export async function attachLifecycleHooks(deps: {
   memory: ReturnType<typeof scopedMemory>
   privateStore: PrivateMemoryStore
   grants: GrantStore
+  sessionPurge?: {
+    hasArtifacts(scope: string, worktree: string, sessionId: string): boolean
+    purge(scope: string, sessionId: string): void
+  }
   continuity?: ContinuityStore
   learning?: LearningStore
   skills?: SkillStore
@@ -67,6 +72,18 @@ export async function attachLifecycleHooks(deps: {
   const stagedCompactions = new Map<string, SanitizedCheckpointDraft>()
   const modelLimitsCache = new Map<string, { context?: number; output?: number }>()
 
+  // Invalidate outstanding hooks on purge, including lookups that have not resolved yet.
+  const sessions = new Map<string, { purged: boolean }>()
+  function sessionToken(id: string) {
+    let token = sessions.get(id)
+    if (!token) {
+      if (sessions.size >= 128) sessions.delete(sessions.keys().next().value!)
+      token = { purged: false }
+      sessions.set(id, token)
+    }
+    return token
+  }
+
   function trackSession(sessionID: string, update: { goal?: string; tool?: string; modelId?: string }) {
     let entry = sessionTrack.get(sessionID)
     if (!entry) {
@@ -77,7 +94,7 @@ export async function attachLifecycleHooks(deps: {
       entry = { tools: [] }
       sessionTrack.set(sessionID, entry)
     }
-    if (update.goal) entry.goal = update.goal.slice(0, 240)
+    if (update.goal) entry.goal = summarizeObjectiveCategories(update.goal)
     if (update.modelId) entry.modelId = update.modelId
     if (update.tool && !entry.tools.includes(update.tool) && entry.tools.length < 8) {
       entry.tools.push(update.tool)
@@ -128,14 +145,19 @@ export async function attachLifecycleHooks(deps: {
     return modelLimitsCache.get(key)
   }
 
-  async function ownsSession(sessionID: string): Promise<boolean> {
+  async function ownsSession(sessionID: string, forPurge = false): Promise<boolean> {
+    let dir: string | undefined
     try {
       const info = await ctx.session.get({ sessionID })
-      const dir = info?.location?.directory
-      return Boolean(dir) && realpathSync(dir) === scope.directory
+      dir = info?.location?.directory
+      if (info && !dir) return false
     } catch {
-      return false
+      // A deleted session may already be unavailable from the host.
+      if (!forPurge) return false
     }
+    if (dir) return realpathSync(dir) === scope.directory
+    return forPurge && (sessionTrack.has(sessionID) || stagedCompactions.has(sessionID) ||
+      Boolean(deps.sessionPurge?.hasArtifacts(scope.id, scope.directory, sessionID)))
   }
 
   async function isLocalProvider(providerID: string): Promise<boolean> {
@@ -179,7 +201,9 @@ export async function attachLifecycleHooks(deps: {
 
   const contextReg = await ctx.session.hook('context', async (event) => {
     try {
-      if (!(await ownsSession(event.sessionID))) return
+      const token = sessionToken(event.sessionID)
+      if (!(await ownsSession(event.sessionID)) || sessions.get(event.sessionID) !== token) return
+      token.purged = false
       for (let i = event.system.length - 1; i >= 0; i--) {
         const part = event.system[i]
         if (part.type === 'text' && part.text.startsWith(NOVERA_REF_OPEN)) {
@@ -194,6 +218,7 @@ export async function attachLifecycleHooks(deps: {
       if (skills && refreshManualSkills && skills.listCompanions(scope.id, { limit: 1 }).length > 0) {
         await refreshManualSkills()
       }
+      if (sessions.get(event.sessionID) !== token) return
       const block = retriever.retrieveForChat({
         projectScope: scope.id,
         worktree: scope.directory,
@@ -215,7 +240,8 @@ export async function attachLifecycleHooks(deps: {
   // Stage progress without setting event.result so native compaction summary stays intact.
   const compactionReg = await ctx.session.hook('compaction', async (event) => {
     try {
-      if (!continuity || !(await ownsSession(event.sessionID))) return
+      const token = sessionToken(event.sessionID)
+      if (!continuity || token.purged || !(await ownsSession(event.sessionID)) || sessions.get(event.sessionID) !== token) return
       const draft = extractCompactionDraft(
         event.messages,
         activeFactKeys(),
@@ -230,6 +256,8 @@ export async function attachLifecycleHooks(deps: {
 
   const toolReg = await ctx.tool.hook('execute.after', async (event) => {
     try {
+      const token = sessionToken(event.sessionID)
+      if (token.purged || !(await ownsSession(event.sessionID)) || sessions.get(event.sessionID) !== token) return
       if (event.status === 'completed') {
         trackSession(event.sessionID, { tool: event.tool })
       }
@@ -245,7 +273,7 @@ export async function attachLifecycleHooks(deps: {
           event.sessionID,
         )
       }
-      if (learning && (await ownsSession(event.sessionID))) {
+      if (learning && sessions.get(event.sessionID) === token) {
         const res = privateStore.runImmediate(() =>
           observeCommandOutcome({
             learning,
@@ -282,11 +310,23 @@ export async function attachLifecycleHooks(deps: {
             'session.compaction.failed',
             'session.model.selected',
             'session.moved',
+            'session.deleted',
+            'session.revert.committed',
           ],
           signal: ac.signal,
         })) {
           try {
-          if (ev.type === 'session.shell.ended') {
+          if (ev.type === 'session.deleted' || ev.type === 'session.revert.committed') {
+            const id = ev.data.sessionID
+            if (!deps.sessionPurge || !(await ownsSession(id, true))) continue
+            sessions.delete(id)
+            sessionToken(id).purged = true
+            activeExecutions.delete(id)
+            stagedCompactions.delete(id)
+            sessionTrack.delete(id)
+            deps.sessionPurge.purge(scope.id, id)
+          } else if (ev.type === 'session.shell.ended') {
+            if (sessions.get(ev.data.sessionID)?.purged) continue
             if (
               ev.data.shell.status === 'exited' &&
               typeof ev.data.shell.command === 'string'
@@ -317,24 +357,21 @@ export async function attachLifecycleHooks(deps: {
               }
             }
           } else if (ev.type === 'session.execution.started') {
+            sessionToken(ev.data.sessionID).purged = false
             activeExecutions.add(ev.data.sessionID)
           } else if (ev.type === 'session.execution.succeeded' || ev.type === 'session.execution.failed') {
             activeExecutions.delete(ev.data.sessionID)
             if (activeExecutions.size === 0) onIdle?.('execution-idle')
           } else if (ev.type === 'session.execution.interrupted') {
             activeExecutions.delete(ev.data.sessionID)
-            if (continuity && (await ownsSession(ev.data.sessionID))) {
+            if (continuity && !sessions.get(ev.data.sessionID)?.purged && (await ownsSession(ev.data.sessionID))) {
               const tracked = sessionTrack.get(ev.data.sessionID)
               const existing = continuity.getCheckpointBySession(scope.id, scope.directory, ev.data.sessionID)
               const draft = buildAutomatedCheckpointDraft({
                 status: 'interrupted',
-                goal: existing?.goal ?? tracked?.goal,
-                currentState: `Execution interrupted (${ev.data.reason})`,
-                completedWork: existing?.completedWork ?? tracked?.tools.map((t) => `Used tool: ${t}`),
-                decisions: existing?.decisions,
-                blockers: [`Interrupted: ${ev.data.reason}`],
-                openTasks: existing?.openTasks,
-                nextSteps: ['Verify worktree state and resume interrupted task'],
+                goal: tracked?.goal ?? existing?.goal,
+                completedWork: tracked?.tools.map((t) => `Used tool: ${t}`),
+                blockers: ['Interrupted: execution stopped'],
                 memoryRefs: activeFactKeys(),
                 modelId: tracked?.modelId ?? existing?.modelId,
               })
@@ -350,23 +387,13 @@ export async function attachLifecycleHooks(deps: {
           } else if (ev.type === 'session.compaction.ended') {
             const staged = stagedCompactions.get(ev.data.sessionID)
             stagedCompactions.delete(ev.data.sessionID)
-            if (continuity && (await ownsSession(ev.data.sessionID))) {
+            if (continuity && !sessions.get(ev.data.sessionID)?.purged && (await ownsSession(ev.data.sessionID))) {
               const tracked = sessionTrack.get(ev.data.sessionID)
               const existing = continuity.getCheckpointBySession(scope.id, scope.directory, ev.data.sessionID)
-              const summaryText = typeof ev.data.text === 'string'
-                ? ev.data.text.replace(/\s+/g, ' ').trim().slice(0, 320)
-                : ''
               const draft = buildAutomatedCheckpointDraft({
                 status: 'compacted',
-                goal: existing?.goal ?? staged?.goal ?? tracked?.goal,
-                currentState: summaryText || staged?.currentState || existing?.currentState || 'Session compacted',
-                completedWork: existing?.completedWork.length
-                  ? existing.completedWork
-                  : (staged?.completedWork ?? tracked?.tools.map((t) => `Used tool: ${t}`)),
-                decisions: existing?.decisions,
-                blockers: existing?.blockers,
-                openTasks: existing?.openTasks,
-                nextSteps: existing?.nextSteps,
+                goal: staged?.goal ?? tracked?.goal ?? existing?.goal,
+                completedWork: staged?.completedWork ?? tracked?.tools.map((t) => `Used tool: ${t}`),
                 memoryRefs: staged?.memoryRefs ?? existing?.memoryRefs ?? activeFactKeys(),
                 modelId: ev.data.model
                   ? `${ev.data.model.providerID}/${ev.data.model.id}`
@@ -392,6 +419,7 @@ export async function attachLifecycleHooks(deps: {
               activeExecutions.delete(ev.data.sessionID)
               stagedCompactions.delete(ev.data.sessionID)
               sessionTrack.delete(ev.data.sessionID)
+              sessions.delete(ev.data.sessionID)
             }
           }
           } catch (error) {
@@ -420,6 +448,7 @@ export async function attachLifecycleHooks(deps: {
       activeExecutions.clear()
       stagedCompactions.clear()
       sessionTrack.clear()
+      sessions.clear()
       try {
         await contextReg.dispose()
       } finally {

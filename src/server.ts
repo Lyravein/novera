@@ -209,6 +209,7 @@ export default Plugin.define({
           : undefined
         try {
           lifecycle = await attachLifecycleHooks({
+            sessionPurge: storage.sessionPurge,
             ctx,
             scope,
             memory: storage.memory,
@@ -365,6 +366,12 @@ export default Plugin.define({
           if (!lastDegradedCode && streamState === 'dead') {
             lastDegradedCode = 'lifecycle:event_stream_dead'
           }
+          let walPending = false
+          try {
+            walPending = storage.walPending()
+          } catch {
+            lastDegradedCode ??= 'storage:wal_status_failed'
+          }
           let outdatedArtifactsCount = 0
           if (storage.finding === 'ok' && dataDir && storage.backupStore) {
             try {
@@ -382,6 +389,7 @@ export default Plugin.define({
             controlsReason,
             ...(streamState === 'dead' ? { eventStream: 'dead' as const } : {}),
             ...(priorAbnormalExit ? { abnormalExit: true } : {}),
+            ...(walPending ? { walPending } : {}),
             ...(outdatedArtifactsCount > 0 ? { outdatedArtifactsCount } : {}),
             ...(lastDegradedCode ? { lastDegradedCode } : {}),
           }

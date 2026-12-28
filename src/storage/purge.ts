@@ -1,3 +1,4 @@
+import { reconcileRemovedEvidence } from './learning-procedures.js'
 import type { SqliteDb } from './db.js'
 import type { LearningStore } from './learning-store.js'
 import type { PrivateMemoryStore } from './private-memory.js'
@@ -190,4 +191,42 @@ export function purgeByFactId(
   if (deps.skillsRoot) removeReconciledSkillFiles(deps.skillsRoot, scope, reconciledSkillIds)
   const { walPending } = tryTruncateWal(db)
   return { ...base, walPending }
+}
+
+export function purgeSessionArtifacts(db: SqliteDb, scope: string, sessionId: string) {
+  assertScope(scope)
+  if (typeof sessionId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) {
+    throw new Error('Invalid session ID')
+  }
+  const params = [scope, sessionId]
+  db.exec('PRAGMA secure_delete=ON')
+  const counts = db.runImmediate(() => {
+    const deletedCheckpoints = db.run('DELETE FROM checkpoints WHERE scope=? AND session_id=?', params).changes
+    const deletedEpisodes = db.run('DELETE FROM episodes WHERE scope=? AND task_key=?', params).changes
+    const cancelledJobs = db.run(
+      `DELETE FROM learning_jobs WHERE scope=? AND status IN ('queued','leased','deferred')
+       AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.taskKey') END = ?`,
+      params,
+    ).changes
+    db.run('DELETE FROM proactive_notices WHERE scope=? AND task_key=?', params)
+    const affected = db.query<{ procedure_id: string }>(
+      'SELECT DISTINCT procedure_id FROM procedure_evidence WHERE scope=? AND task_key=?',
+    ).all(...params)
+    db.run('DELETE FROM procedure_evidence WHERE scope=? AND task_key=?', params)
+    reconcileRemovedEvidence(db, scope, affected, Date.now())
+    return { deletedCheckpoints, deletedEpisodes, cancelledJobs }
+  })
+  return { ...counts, ...tryTruncateWal(db) }
+}
+
+export function createSessionPurge(db: SqliteDb) {
+  return {
+    hasArtifacts(scope: string, worktree: string, sessionId: string) {
+      return Boolean(db.query(
+        `SELECT 1 FROM checkpoints WHERE scope=? AND worktree=? AND session_id=?
+         UNION ALL SELECT 1 FROM episodes WHERE scope=? AND worktree=? AND task_key=? LIMIT 1`,
+      ).get(scope, worktree, sessionId, scope, worktree, sessionId))
+    },
+    purge: (scope: string, sessionId: string) => purgeSessionArtifacts(db, scope, sessionId),
+  }
 }

@@ -3,7 +3,7 @@
 One-line responsibility index for modules under `src/`:
 
 - `src/server.ts`: OpenCode server plugin entrypoint wiring storage, local control server, lifecycle hooks, and coarse health RPC.
-- `src/adapters/opencode/lifecycle.ts`: OpenCode lifecycle adapter for verified capture, compaction/interrupt checkpointing, model limits, and `context` injection.
+- `src/adapters/opencode/lifecycle.ts`: OpenCode lifecycle adapter for verified capture, sanitized checkpointing, session deletion and revert cleanup, model limits, and `context` injection.
 - `src/adapters/opencode/skills.ts`: OpenCode skill transform/reload adapter publishing active `novera-*` skills and reconciling manual-skill companions.
 - `src/tui.tsx`: OpenCode TUI plugin entrypoint registering `/novera` commands, help picker, panel/router views, and footer/sidebar status slots.
 - `src/rpc.ts`: Shared Zod schemas and coarse health RPC contract (`status`, `doctorSummary`).
@@ -16,7 +16,7 @@ One-line responsibility index for modules under `src/`:
 - `src/storage/project-relink.ts`: Candidate discovery and transactional scope migration for moved or renamed project folders.
 - `src/storage/memory.ts`: Scoped observation admission, revision conflict resolution, forget exclusions, and FTS5 retrieval.
 - `src/storage/private-memory.ts`: Explicit user memory CRUD, FTS5 search, forget semantics, and scope revision fingerprints.
-- `src/storage/purge.ts`: Unified forget-by-ID purge facade re-exporting purge hygiene and content-scan helpers.
+- `src/storage/purge.ts`: Transactional session and forget-by-ID cleanup, plus purge hygiene and content-scan exports.
 - `src/storage/purge-hygiene.ts`: SQLite/FTS5/WAL purge hygiene, normalized body hashes, shared forget helpers, and outdated artifact listing/purge.
 - `src/storage/purge-content.ts`: Content-scan purge across memories, checkpoints, episodes, procedures, jobs, skills, logs, and skill files.
 - `src/storage/grants.ts`: Revocable outbound disclosure grants, policy revisions, and `canDisclose` enforcement.

@@ -42,7 +42,7 @@ export function createReflectionWorker(deps: {
     | 'getSettings'
     | 'claimNextJob'
     | 'finishJob'
-    | 'upsertProcedureWithEvidence'
+    | 'completeReflection'
   >
   scope: string
   listCatalogModels: () => Promise<CatalogModelInfo[]>
@@ -235,7 +235,7 @@ export function createReflectionWorker(deps: {
           continue
         }
 
-        deps.learning.upsertProcedureWithEvidence({
+        const completed = deps.learning.completeReflection(job.id, leaseOwner, {
           scope: deps.scope,
           key: `recovery:${parsedPayload.category}:${parsedPayload.recoveryTool}`,
           category: parsedPayload.category,
@@ -247,14 +247,9 @@ export function createReflectionWorker(deps: {
           taskKey: parsedPayload.taskKey,
           outcome: 'verified',
           nowMs: opts?.nowMs ?? now(),
-        })
-
-        deps.learning.finishJob(deps.scope, job.id, leaseOwner, {
-          status: 'completed',
-          lastErrorCode: null,
-          nowMs: now(),
-        })
-        out.completed++
+        }, opts?.nowMs ?? now())
+        if (completed) out.completed++
+        else out.cancelled++
       }
     } finally {
       running = false

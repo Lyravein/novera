@@ -297,7 +297,7 @@ def main():
                             'SELECT status, revision, current_state FROM checkpoints WHERE session_id=?',
                             (sess_a,),
                         ).fetchone()
-                        return row and row[0] == 'compacted' and row[1] == 1 and 'auth refactor halfway done' in row[2].lower()
+                        return row and row[0] == 'compacted' and row[1] == 1 and row[2] == 'Session compacted; verify state before continuing'
                 wait_until(has_compacted_cp)
                 ctx_msgs = json.dumps(api('get', f'/api/session/{sess_a}/context'))
                 assert 'Implement auth refactor halfway done.' in ctx_msgs
@@ -311,7 +311,7 @@ def main():
                         'SELECT status, revision, current_state FROM checkpoints WHERE session_id=?',
                         (sess_a,),
                     ).fetchone()
-                    assert row[0] == 'compacted' and row[1] == 1 and 'auth refactor halfway done' in row[2].lower(), row
+                    assert row[0] == 'compacted' and row[1] == 1 and row[2] == 'Session compacted; verify state before continuing', row
                 print('PASS: compaction preserves native summary and failed compaction preserves prior checkpoint')
 
                 # 2. Execution interrupt writes interrupted checkpoint; resume in new session

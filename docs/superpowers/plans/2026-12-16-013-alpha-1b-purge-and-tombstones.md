@@ -592,20 +592,13 @@ git commit -m "feat(alpha1b): enforce restore_exclusions and add timestamp-based
 
 ### Task 5: Non-Verbatim Checkpoint Sanitization and `session.deleted` / `session.revert.committed` Purge
 
-**Files:**
-- Modify: `src/continuity/checkpoint.ts:144-216`
-- Modify: `src/adapters/opencode/lifecycle.ts:170-386`
-- Modify: `src/storage/purge.ts` (add `purgeSessionArtifacts`)
-- Test: `tests/health/session-purge.test.js`
+**Implementation notes:**
+- Automatic checkpoints persist only fixed objective categories, known tool labels and deterministic status text. Explicit handoffs continue through the strict manual validator.
+- Storage exposes a scoped session purge service through the server. The adapter verifies live ownership or, when a session is missing, previously verified tracking or matching project and worktree records.
+- Both deletion and committed revert purge the entire session. Explicit memories remain intact. No message-level mapping or schema migration is required.
+- The reflection worker verifies its active lease and commits procedure evidence and job completion atomically. Doctor reports pending WAL cleanup.
 
-**Interfaces:**
-- Consumes: `buildSearchTerms` (`src/retrieval/query.ts`), `validateMemoryBody` (`src/privacy/filter.ts`), `tryTruncateWal` (`src/storage/purge.ts`).
-- Produces:
-  - `src/continuity/checkpoint.ts`: `summarizeObjectiveCategories(rawText: string): string` (deterministic non-verbatim category/keyword summary; automated `extractCompactionDraft` and `buildAutomatedCheckpointDraft` never persist verbatim prompt or LLM compaction prose).
-  - `src/storage/purge.ts`: `export function purgeSessionArtifacts(db: SqliteDb, scope: string, sessionId: string, opts?: { minTimestampMs?: number }): { deletedCheckpoints: number; cancelledJobs: number; deletedEpisodes: number }`
-  - `src/adapters/opencode/lifecycle.ts`: subscribes to `'session.deleted'` and `'session.revert.committed'` inside `ctx.event.subscribe` and purges owned session artifacts.
-
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/health/session-purge.test.js` testing:
 1. `extractCompactionDraft` given a user message `"Please deploy the secret internal billing refactor to production using custom flags"` never stores the verbatim prompt sentence in `draft.goal`, producing a sanitized normalized keyword/category summary instead (while manual `sanitizeCheckpointInput` continues accepting user-entered handoffs after `validateMemoryBody`).
@@ -696,34 +689,24 @@ test('automated checkpoints do not store verbatim prompt prose and session.delet
 })
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npm run build && node --test tests/health/session-purge.test.js`
 Expected: FAIL (`draft.goal` contains raw prompt; `s-del` and `s-rev` checkpoints still exist).
 
-- [ ] **Step 3: Implement non-verbatim checkpoint normalization and `session.deleted` / `session.revert.committed` handlers**
+- [x] **Step 3: Implement non-verbatim checkpoint normalization and `session.deleted` / `session.revert.committed` handlers**
 
-1. In `src/continuity/checkpoint.ts`:
-   - Add `summarizeObjectiveKeywords(rawText: string): string` extracting up to 8 normalized non-stopword search terms (`buildSearchTerms`) formatted as `'Session topic: <terms>'` (or `'Continue scoped project task'` if none), so `extractCompactionDraft` never embeds raw user prompt text.
-2. In `src/adapters/opencode/lifecycle.ts`:
-   - Never copy raw `queryText` into `sessionTrack.goal` or `summaryText` (raw LLM compaction prose) into `checkpoints.current_state`; normalize via `summarizeObjectiveKeywords` and deterministic status labels (`'Session compacted; verify state before continuing'`).
-   - Add `'session.deleted'` and `'session.revert.committed'` to `ctx.event.subscribe` `types` array.
-   - On `'session.deleted'` (for owned sessions): clear `activeExecutions`, `stagedCompactions`, `sessionTrack`, and call `purgeSessionArtifacts(db, scope.id, ev.data.sessionID)`.
-   - On `'session.revert.committed'` (for owned sessions): clear `stagedCompactions` and `sessionTrack` and call `purgeSessionArtifacts(db, scope.id, ev.data.sessionID)`.
-3. In `src/storage/purge.ts`:
-   - Implement `purgeSessionArtifacts(db, scope, sessionId)` deleting matching `checkpoints`, cancelling/deleting pending `learning_jobs` for `taskKey === sessionId`, deleting matching `episodes` for `task_key === sessionId` (+ `procedure_evidence` reconciliation), and running `tryTruncateWal(db)`.
-4. Wire `db` (`wrapBunDatabase(activeDb)`) into `attachLifecycleHooks` in `src/server.ts`.
+Use `summarizeObjectiveCategories` for automatic goals. Drop raw model summaries and legacy prose on automatic updates. Clear tracked and staged session state and invalidate outstanding hooks. Run `purgeSessionArtifacts(db, scope, sessionId)` in an immediate transaction for checkpoints, episodes, pending jobs, notices and procedure evidence, reconcile affected procedures, then attempt WAL truncation. See `tests/health/session-purge.test.js` for the executable regression suite.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `npm run build && node --test tests/health/session-purge.test.js tests/health/continuity.test.js`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
-git add src/continuity/checkpoint.ts src/adapters/opencode/lifecycle.ts src/storage/purge.ts src/server.ts tests/health/session-purge.test.js
-git commit -m "feat(alpha1b): stop raw prompt leakage in checkpoints and purge on session delete/revert"
+git commit -m "feat(alpha1b): sanitize automated checkpoints and purge deleted or reverted session artifacts"
 ```
 
 ---

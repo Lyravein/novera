@@ -10,6 +10,7 @@ import {
   syncDirectorySafe,
 } from './fs-guard.js'
 import { createGrantStore } from './grants.js'
+import { createSessionPurge, isWalTruncatePending } from './purge.js'
 import { createLearningStore } from './learning-store.js'
 import { scopedMemory } from './memory.js'
 import { createMetricsStore } from './metrics-store.js'
@@ -398,6 +399,8 @@ export async function openStorage() {
     learning: activeDb ? createLearningStore(activeDb) : undefined,
     skills: activeDb ? createSkillStore(activeDb) : undefined,
     metrics: activeDb ? createMetricsStore(activeDb) : undefined,
+    walPending: () => activeDb ? isWalTruncatePending(wrapBunDatabase(activeDb)) : false,
+    sessionPurge: activeDb ? createSessionPurge(wrapBunDatabase(activeDb)) : undefined,
     leases: activeDb ? createLeaseStore(wrapBunDatabase(activeDb)) : undefined,
     withMaintenanceTimeout: activeDb
       ? <T>(fn: () => T, timeoutMs?: number) => runWithMaintenanceTimeout(activeDb, fn, timeoutMs)

@@ -1,3 +1,4 @@
+import { wrapBunDatabase, type SqliteDb } from './db.js'
 import { randomUUID } from 'node:crypto'
 import type { Database } from 'bun:sqlite'
 import {
@@ -45,28 +46,13 @@ export function createProcedureOps(db: Database, assertScope: (scope: string) =>
     return row ? toProcedure(row) : undefined
   }
 
-  function readEvidenceCounts(scope: string, procId: string): { vt: number; rs: number; rf: number } {
-    const counts = db.query<{ vt: number; rs: number; rf: number }, [string, string]>(
-      `SELECT
-        count(DISTINCT CASE WHEN outcome='verified' THEN task_key END) AS vt,
-        coalesce(sum(CASE WHEN outcome='verified' THEN 1 ELSE 0 END), 0) AS rs,
-        coalesce(sum(CASE WHEN outcome='failed' THEN 1 ELSE 0 END), 0) AS rf
-       FROM procedure_evidence WHERE scope=? AND procedure_id=?`,
-    ).get(scope, procId)
-    return {
-      vt: counts?.vt ?? 0,
-      rs: counts?.rs ?? 0,
-      rf: counts?.rf ?? 0,
-    }
-  }
-
   function recomputeProcedureStats(
     scope: string,
     procId: string,
     lastOutcome: 'verified' | 'failed',
     nowMs: number,
   ): ProcedureRecord {
-    const { vt, rs, rf } = readEvidenceCounts(scope, procId)
+    const { vt, rs, rf } = readEvidenceCounts(wrapBunDatabase(db), scope, procId)
     const current = getProcedure(scope, procId)!
     let status = current.status
     let confidence = current.confidence
@@ -205,34 +191,7 @@ export function createProcedureOps(db: Database, assertScope: (scope: string) =>
       `DELETE FROM procedure_evidence WHERE scope=? AND source IN (SELECT source FROM exclusions WHERE scope=?)`,
       [scope, scope],
     )
-    for (const { procedure_id } of affected) {
-      const current = getProcedure(scope, procedure_id)
-      if (!current) continue
-      const { vt, rs, rf } = readEvidenceCounts(scope, procedure_id)
-      let status = current.status
-      let confidence = current.confidence
-      if (vt === 0) {
-        status = 'invalidated'
-        confidence = 0.1
-      } else if (status !== 'invalidated' && status !== 'archived') {
-        if (vt < 2 && status === 'active') {
-          status = 'candidate'
-        }
-        if ((status === 'candidate' && rf >= 1) || rf >= 2 || rf >= vt) {
-          status = 'invalidated'
-          confidence = 0.1
-        } else {
-          confidence = vt >= 2 ? Math.min(0.95, Number((0.55 + 0.15 * vt).toFixed(2))) : 0.55
-        }
-      }
-
-      db.run(
-        `UPDATE procedures
-         SET status=?, confidence=?, verified_tasks=?, reuse_successes=?, reuse_failures=?, updated_at=?
-         WHERE scope=? AND id=?`,
-        [status, confidence, vt, rs, rf, nowMs, scope, procedure_id],
-      )
-    }
+    reconcileRemovedEvidence(wrapBunDatabase(db), scope, affected, nowMs)
   }
 
   return {
@@ -242,5 +201,58 @@ export function createProcedureOps(db: Database, assertScope: (scope: string) =>
     upsertProcedureWithEvidence,
     invalidateProcedure,
     reconcileForgottenProcedures,
+  }
+}
+
+function readEvidenceCounts(db: SqliteDb, scope: string, procId: string) {
+  const counts = db.query<{ vt: number; rs: number; rf: number; lastVerified: number }, [string, string]>(
+    `SELECT
+      count(DISTINCT CASE WHEN outcome='verified' THEN task_key END) AS vt,
+      coalesce(sum(CASE WHEN outcome='verified' THEN 1 ELSE 0 END), 0) AS rs,
+      coalesce(sum(CASE WHEN outcome='failed' THEN 1 ELSE 0 END), 0) AS rf,
+      coalesce(max(CASE WHEN outcome='verified' THEN created_at END), 0) AS lastVerified
+     FROM procedure_evidence WHERE scope=? AND procedure_id=?`,
+  ).get(scope, procId)
+  return {
+    vt: counts?.vt ?? 0,
+    rs: counts?.rs ?? 0,
+    rf: counts?.rf ?? 0,
+    lastVerified: counts?.lastVerified ?? 0,
+  }
+}
+
+export function reconcileRemovedEvidence(
+  db: SqliteDb,
+  scope: string,
+  affected: { procedure_id: string }[],
+  nowMs: number,
+): void {
+  for (const { procedure_id } of affected) {
+    const current = db.query<ProcedureRow>('SELECT * FROM procedures WHERE scope=? AND id=?').get(scope, procedure_id)
+    if (!current) continue
+    const { vt, rs, rf, lastVerified } = readEvidenceCounts(db, scope, procedure_id)
+    let status = current.status
+    let confidence = current.confidence
+    if (vt === 0) {
+      status = 'invalidated'
+      confidence = 0.1
+    } else if (status !== 'invalidated' && status !== 'archived') {
+      if (vt < 2 && status === 'active') {
+        status = 'candidate'
+      }
+      if ((status === 'candidate' && rf >= 1) || rf >= 2 || rf >= vt) {
+        status = 'invalidated'
+        confidence = 0.1
+      } else {
+        confidence = vt >= 2 ? Math.min(0.95, Number((0.55 + 0.15 * vt).toFixed(2))) : 0.55
+      }
+    }
+
+    db.run(
+      `UPDATE procedures
+       SET status=?, confidence=?, verified_tasks=?, reuse_successes=?, reuse_failures=?, last_verified_at=?, updated_at=?
+       WHERE scope=? AND id=?`,
+      [status, confidence, vt, rs, rf, lastVerified, nowMs, scope, procedure_id],
+    )
   }
 }

@@ -141,6 +141,16 @@ export function sanitizeCheckpointInput(input: {
   }
 }
 
+const OBJECTIVE_CATEGORIES = ['build', 'test', 'refactor', 'debug', 'lint', 'format', 'install', 'migrate', 'typecheck']
+
+export function summarizeObjectiveCategories(rawText: string): string {
+  const fallback = 'Continue scoped project task'
+  if (!validateMemoryBody(rawText).ok) return fallback
+  const terms = new Set(rawText.toLowerCase().match(/[a-z0-9_-]+/g))
+  const categories = OBJECTIVE_CATEGORIES.filter((category) => terms.has(category))
+  return categories.length ? `Session topic: ${categories.join(', ')}` : fallback
+}
+
 /**
  * Build a privacy-filtered checkpoint draft from automated lifecycle signals.
  * Sensitive fragments are silently dropped and replaced with safe fallbacks.
@@ -157,20 +167,21 @@ export function buildAutomatedCheckpointDraft(input: {
   memoryRefs?: readonly string[]
   modelId?: string | null
 }): SanitizedCheckpointDraft {
-  const goalCheck = typeof input.goal === 'string' ? validateMemoryBody(clipText(input.goal, 240)) : undefined
-  const stateCheck = typeof input.currentState === 'string'
-    ? validateMemoryBody(clipText(input.currentState, 400))
-    : undefined
+  const state = input.status === 'compacted'
+    ? 'Session compacted; verify state before continuing'
+    : input.status === 'interrupted' ? 'Execution interrupted' : 'Checkpoint captured'
 
   return {
     status: input.status,
-    goal: goalCheck?.ok ? goalCheck.body : 'Continue scoped project task',
-    currentState: stateCheck?.ok ? stateCheck.body : 'Checkpoint captured',
-    completedWork: sanitizeBestEffortList(input.completedWork, 8, 200),
-    decisions: sanitizeBestEffortList(input.decisions, 8, 200),
-    blockers: sanitizeBestEffortList(input.blockers, 8, 200),
-    openTasks: sanitizeBestEffortList(input.openTasks, 8, 200),
-    nextSteps: sanitizeBestEffortList(input.nextSteps, 8, 200),
+    goal: summarizeObjectiveCategories(input.goal ?? ''),
+    currentState: input.currentState && !validateMemoryBody(input.currentState).ok ? 'Checkpoint captured' : state,
+    completedWork: sanitizeBestEffortList(input.completedWork, 8, 200)
+      .filter((line) => /^Used tool: (bash|shell|read|write|edit|grep|glob|apply_patch|task|webfetch)$/.test(line)),
+    decisions: [],
+    blockers: sanitizeBestEffortList(input.blockers, 8, 200)
+      .filter((line) => line === 'Interrupted: user' || line === 'Interrupted: execution stopped'),
+    openTasks: [],
+    nextSteps: input.status === 'interrupted' ? ['Verify worktree state and resume interrupted task'] : [],
     memoryRefs: sanitizeMemoryRefs(input.memoryRefs),
     modelId: typeof input.modelId === 'string' && input.modelId.trim() ? clipText(input.modelId, 128) : null,
   }
@@ -207,7 +218,7 @@ export function extractCompactionDraft(
 
   return buildAutomatedCheckpointDraft({
     status: 'compacted',
-    goal: objective ? clipText(objective, 200) : undefined,
+    goal: objective,
     currentState: 'Session compacted; verify state before continuing',
     completedWork: toolNames,
     memoryRefs: activeFactKeys,
