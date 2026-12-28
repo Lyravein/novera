@@ -15,7 +15,8 @@ One-line responsibility index for modules under `src/`:
 - `src/storage/scope.ts`: Internal project UUID resolution from canonical real paths and host project IDs.
 - `src/storage/project-relink.ts`: Candidate discovery and transactional scope migration for moved or renamed project folders.
 - `src/storage/memory.ts`: Scoped observation admission, revision conflict resolution, forget exclusions, and FTS5 retrieval.
-- `src/storage/private-memory.ts`: Explicit user memory CRUD, FTS5 search, forget semantics, and scope revision fingerprints.
+- `src/storage/opaque-id.ts`: Deterministic memory revision identifiers derived from scope, fact and revision.
+- `src/storage/private-memory.ts`: Explicit user memory CRUD, FTS5 search, scoped opaque ID lookup, forget semantics, and scope revision fingerprints.
 - `src/storage/purge.ts`: Transactional session and forget-by-ID cleanup, plus purge hygiene and content-scan exports.
 - `src/storage/purge-hygiene.ts`: SQLite/FTS5/WAL purge hygiene, normalized body hashes, shared forget helpers, and outdated artifact listing/purge.
 - `src/storage/purge-content.ts`: Content-scan purge across memories, checkpoints, episodes, procedures, jobs, skills, logs, and skill files.

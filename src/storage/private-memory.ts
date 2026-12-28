@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Database } from 'bun:sqlite'
 import { wrapBunDatabase } from './db.js'
+import { deriveOpaqueMemoryId } from './opaque-id.js'
 import { purgeFtsShadowTables } from './purge.js'
 import { isValidScope } from './scope.js'
 
@@ -9,6 +10,7 @@ export type MemoryKind = (typeof MEMORY_KINDS)[number]
 
 export type PrivateMemoryItem = {
   id: number
+  opaqueId: string
   scope: string
   fact: string
   revision: number
@@ -34,6 +36,7 @@ type MemoryRow = {
 function toItem(row: MemoryRow): PrivateMemoryItem {
   return {
     id: row.id,
+    opaqueId: deriveOpaqueMemoryId(row.scope, row.fact, row.revision),
     scope: row.scope,
     fact: row.fact,
     revision: row.revision,
@@ -124,6 +127,35 @@ export function createPrivateStore(db: Database) {
     return row ? toItem(row) : undefined
   }
 
+  function resolveByOpaqueIds(scope: string, opaqueIds: readonly string[]): Map<string, PrivateMemoryItem> {
+    assertScope(scope)
+    const wanted = new Set(opaqueIds.filter((id) => typeof id === 'string' && /^m_[0-9a-f]{10}$/.test(id)))
+    const matches = new Map<string, PrivateMemoryItem>()
+    if (wanted.size === 0) return matches
+    const rows = sqlite.query<MemoryRow, [string]>(
+      `SELECT m.id, m.scope, m.fact, m.revision, m.body, mm.kind, mm.origin, mm.created_at, mm.updated_at
+       FROM memories m
+       LEFT JOIN memory_meta mm ON mm.scope=m.scope AND mm.fact=m.fact
+       WHERE m.scope=? AND m.active=1`,
+    ).all(scope)
+    for (const row of rows) {
+      const item = toItem(row)
+      if (!wanted.has(item.opaqueId)) continue
+      if (matches.has(item.opaqueId)) {
+        // A truncated ID matching multiple active rows must never resolve.
+        matches.delete(item.opaqueId)
+        wanted.delete(item.opaqueId)
+      } else {
+        matches.set(item.opaqueId, item)
+      }
+    }
+    return matches
+  }
+
+  function resolveByOpaqueId(scope: string, opaqueId: string): PrivateMemoryItem | undefined {
+    return resolveByOpaqueIds(scope, [opaqueId]).get(opaqueId)
+  }
+
   function remember(scope: string, input: { kind: MemoryKind; body: string }, nowMs = Date.now()): PrivateMemoryItem {
     assertScope(scope)
     const fact = 'mem:' + randomUUID()
@@ -137,6 +169,7 @@ export function createPrivateStore(db: Database) {
     )
     return {
       id: Number(result.lastInsertRowid),
+      opaqueId: deriveOpaqueMemoryId(scope, fact, 1),
       scope,
       fact,
       revision: 1,
@@ -189,6 +222,7 @@ export function createPrivateStore(db: Database) {
     )
     return {
       id: Number(result.lastInsertRowid),
+      opaqueId: deriveOpaqueMemoryId(scope, fact, nextRevision),
       scope,
       fact,
       revision: nextRevision,
@@ -289,6 +323,8 @@ export function createPrivateStore(db: Database) {
     searchTerms,
     nextFactRevision,
     getByFact,
+    resolveByOpaqueId,
+    resolveByOpaqueIds,
     remember,
     edit,
     forget,
