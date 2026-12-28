@@ -187,7 +187,7 @@ test('registered context stays read-only for empty, blocked, slow, error and suc
     clock.mock.restore()
     assert.match(await ask('pytest'), /Use pytest -q/)
     assert.match(await ask('pytest'), /Check the fixture/)
-    const fail = t.mock.method(deps.privateStore, 'searchTerms', () => { throw Error('read failed') })
+    const fail = t.mock.method(deps.privateStore, 'searchTermsWithScores', () => { throw Error('read failed') })
     assert.equal(await ask('pytest'), undefined)
     fail.mock.restore()
     assert.deepEqual(diagnostics, ['context_hook_failed'])

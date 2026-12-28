@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { computeContextBudget } from '../../dist/retrieval/budget.js'
 import { buildSearchTerms, formatReferenceBlock } from '../../dist/retrieval/query.js'
+import { deriveOpaqueMemoryId } from '../../dist/storage/opaque-id.js'
 import { rankMemoryCandidates } from '../../dist/retrieval/ranking.js'
 import { validateMemoryBody } from '../../dist/privacy/filter.js'
 
@@ -86,13 +87,17 @@ test('baseline vs Novera multilingual retrieval and irrelevant-injection evaluat
     const ranked = rankMemoryCandidates(shortlist, terms, NOW)
     const budget = computeContextBudget({ contextLimit: 32_000, outputLimit: 4096, mode: 'normal' })
     const block = formatReferenceBlock(
-      ranked.map((r) => ({ scopeKind: r.scopeKind, kind: r.item.kind, body: r.item.body })),
+      ranked.map(({ scopeKind, item }) => ({
+        scopeKind, kind: item.kind, body: item.body,
+        opaqueId: deriveOpaqueMemoryId(item.scope, item.fact, item.revision),
+      })),
       { maxChars: budget.maxChars, maxItems: budget.maxItems },
     )
 
     if (scenario.expectMatch) {
       assert.ok(ranked.length >= 1 && ranked[0].item.fact === scenario.expectedFact, scenario.query)
-      assert.ok(block)
+      const hit = ranked[0].item
+      assert.ok(block.includes('#' + deriveOpaqueMemoryId(SCOPE, hit.fact, hit.revision) + ']'))
       noveraHits++
       noveraTokens += Math.ceil(block.length / 4)
     } else {

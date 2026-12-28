@@ -273,6 +273,10 @@ export function createPrivateStore(db: Database) {
   }
 
   function searchTerms(scope: string, terms: readonly string[], opts: { limit: number }): PrivateMemoryItem[] {
+    return searchTermsWithScores(scope, terms, opts).map(({ item }) => item)
+  }
+
+  function searchTermsWithScores(scope: string, terms: readonly string[], opts: { limit: number }) {
     assertScope(scope)
     const seen = new Set<string>()
     const safeTerms: string[] = []
@@ -285,15 +289,16 @@ export function createPrivateStore(db: Database) {
     }
     if (safeTerms.length === 0) return []
     const limit = clampLimit(opts.limit)
-    const rows = db.query<MemoryRow, [string, string, number]>(
-      `SELECT m.id, m.scope, m.fact, m.revision, m.body, mm.kind, mm.origin, mm.created_at, mm.updated_at
+    const rows = sqlite.query<MemoryRow & { bm25_score: number }, [string, string, number]>(
+      `SELECT m.id, m.scope, m.fact, m.revision, m.body, mm.kind, mm.origin, mm.created_at, mm.updated_at,
+              -bm25(memory_fts) AS bm25_score
        FROM memory_fts
        JOIN memories m ON m.id=memory_fts.rowid
        LEFT JOIN memory_meta mm ON mm.scope=m.scope AND mm.fact=m.fact
        WHERE memory_fts MATCH ? AND m.scope=? AND m.active=1
-       ORDER BY rank, m.id DESC LIMIT ?`,
+       ORDER BY bm25_score DESC, m.id DESC LIMIT ?`,
     ).all(safeTerms.join(' OR '), scope, limit)
-    return rows.map(toItem)
+    return rows.map((row) => ({ item: toItem(row), bm25Score: row.bm25_score }))
   }
 
   function nextFactRevision(scope: string, facts: readonly string[]): number {
@@ -321,6 +326,7 @@ export function createPrivateStore(db: Database) {
     list,
     search,
     searchTerms,
+    searchTermsWithScores,
     nextFactRevision,
     getByFact,
     resolveByOpaqueId,

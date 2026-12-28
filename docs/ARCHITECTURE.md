@@ -16,7 +16,7 @@ One-line responsibility index for modules under `src/`:
 - `src/storage/project-relink.ts`: Candidate discovery and transactional scope migration for moved or renamed project folders.
 - `src/storage/memory.ts`: Scoped observation admission, revision conflict resolution, forget exclusions, and FTS5 retrieval.
 - `src/storage/opaque-id.ts`: Deterministic memory revision identifiers derived from scope, fact and revision.
-- `src/storage/private-memory.ts`: Explicit user memory CRUD, FTS5 search, scoped opaque ID lookup, forget semantics, and scope revision fingerprints.
+- `src/storage/private-memory.ts`: Explicit user memory CRUD, scored scoped FTS5 search, scoped opaque ID lookup, forget semantics, and scope revision fingerprints.
 - `src/storage/purge.ts`: Transactional session and forget-by-ID cleanup, plus purge hygiene and content-scan exports.
 - `src/storage/purge-hygiene.ts`: SQLite/FTS5/WAL purge hygiene, normalized body hashes, shared forget helpers, and outdated artifact listing/purge.
 - `src/storage/purge-content.ts`: Content-scan purge across memories, checkpoints, episodes, procedures, jobs, skills, logs, and skill files.
@@ -44,9 +44,9 @@ One-line responsibility index for modules under `src/`:
 - `src/learning/scheduler.ts`: Lease-gated idle retrieval flushes, debounced reflection and periodic retention sweeps.
 - `src/inference/selector.ts`: Reflection model selector enforcing `auto`/`custom`/`local`/`offline` policy and verified-free cost checks.
 - `src/retrieval/budget.ts`: Dynamic context token/char budget computation from active model context/output limits and resume mode.
-- `src/retrieval/ranking.ts`: Weighted relevance scoring (BM25, exact token overlap, scope/origin, kind, recency) with noise cutoff.
+- `src/retrieval/ranking.ts`: Per-scope BM25 normalization, coverage and relevance filtering, deduplication and labeled lexical miss classification.
 - `src/retrieval/proactive.ts`: Select procedure suggestions and conflict notices, deduplicate pending and stored notices, and buffer rendered notices.
-- `src/retrieval/query.ts`: User objective extraction, English/Indonesian alias expansion, and bounded `<novera-reference>` formatting.
+- `src/retrieval/query.ts`: User objective extraction, English/Indonesian alias expansion, and bounded whole-instruction selection and canonical reference rendering.
 - `src/retrieval/context.ts`: Scoped FTS5 and continuity retrieval gated by `canDisclose`, model budget, and revision/policy rechecks.
 - `src/continuity/checkpoint.ts`: Secret-filtered manual and automated checkpoint drafting, compaction staging, and stale-handoff formatting.
 - `src/continuity/bootstrap.ts`: Bounded 30-day historical import runner with cursor persistence, fork deduplication, exclusion checks, and load deferral.

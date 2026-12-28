@@ -132,10 +132,27 @@ export type FormatReferenceOptions = {
   handoffLines?: readonly string[]
 }
 
+type ReferenceItem = {
+  scopeKind: 'project' | 'global'
+  kind: string
+  opaqueId?: string
+  body: string
+}
+
+const kindOrder = new Map(['decision', 'procedure', 'fact', 'preference', 'note'].map((kind, i) => [kind, i]))
+
 export function formatReferenceBlock(
-  items: ReadonlyArray<{ scopeKind: 'project' | 'global'; kind: string; body: string }>,
+  items: readonly ReferenceItem[],
   options: number | FormatReferenceOptions = 1600,
 ): string | undefined {
+  return renderReferenceBlock(items, options).block
+}
+
+/** Accept whole items in relevance order, then render only those items in canonical order. */
+export function renderReferenceBlock<T extends ReferenceItem>(
+  items: readonly T[],
+  options: number | FormatReferenceOptions = 1600,
+) {
   const maxChars = typeof options === 'number' ? options : (options.maxChars ?? 1600)
   const maxItems = typeof options === 'number' ? 6 : Math.max(options.maxItems ?? 6, 0)
   const handoffLines = typeof options === 'number' ? [] : (options.handoffLines ?? [])
@@ -155,22 +172,32 @@ export function formatReferenceBlock(
     totalLen += 1 + safeLine.length
   }
 
-  let itemCount = 0
+  const accepted: Array<{ item: T; line: string }> = []
   for (const item of items) {
-    if (itemCount >= maxItems) break
+    if (accepted.length >= maxItems) break
     const checked = validateMemoryBody(item.body)
     if (!checked.ok) continue
     const safeBody = sanitizeReferenceLine(checked.body)
     const key = safeBody.toLowerCase()
     if (seenBodies.has(key)) continue
-    const line = `- [${item.scopeKind}/${item.kind}] ${safeBody}`
+    const id = item.opaqueId ? `#${item.opaqueId}` : ''
+    const line = `- [${item.scopeKind}/${item.kind}${id}] ${safeBody}`
     if (totalLen + 1 + line.length > maxChars) continue
     seenBodies.add(key)
-    lines.push(line)
+    accepted.push({ item, line })
     totalLen += 1 + line.length
-    itemCount++
   }
 
-  if (lines.length === 0) return undefined
-  return `${header}\n${lines.join('\n')}${footer}`
+  accepted.sort(({ item: a }, { item: b }) => {
+    const byKind = (kindOrder.get(a.kind) ?? 5) - (kindOrder.get(b.kind) ?? 5)
+    if (byKind) return byKind
+    const left = a.opaqueId ?? a.body
+    const right = b.opaqueId ?? b.body
+    return left < right ? -1 : left > right ? 1 : 0
+  })
+  for (const { line } of accepted) lines.push(line)
+  return {
+    block: lines.length ? `${header}\n${lines.join('\n')}${footer}` : undefined,
+    rendered: accepted.map(({ item }) => item),
+  }
 }

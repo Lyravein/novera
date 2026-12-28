@@ -11,8 +11,8 @@ import { GLOBAL_SCOPE } from '../storage/scope.js'
 import type { SkillStore } from '../storage/skill-store.js'
 import { computeContextBudget } from './budget.js'
 import { createProactiveNoticeBuffer, pickProactiveCandidate, type ProactiveCandidate } from './proactive.js'
-import { buildSearchTerms, formatReferenceBlock, REFERENCE_OVERHEAD_CHARS, sanitizeReferenceLine } from './query.js'
-import { rankMemoryCandidates } from './ranking.js'
+import { buildSearchTerms, renderReferenceBlock, REFERENCE_OVERHEAD_CHARS, sanitizeReferenceLine } from './query.js'
+import { evaluateMemoryCandidates, type CandidateInput } from './ranking.js'
 
 function dataClassFor(scopeKind: 'project' | 'global', item: PrivateMemoryItem): DataClass {
   if (scopeKind === 'global') {
@@ -22,7 +22,7 @@ function dataClassFor(scopeKind: 'project' | 'global', item: PrivateMemoryItem):
 }
 
 export function createContextRetriever(deps: {
-  privateStore: Pick<PrivateMemoryStore, 'scopeRevision' | 'searchTerms' | 'list'>
+  privateStore: Pick<PrivateMemoryStore, 'scopeRevision' | 'searchTerms' | 'list'> & Partial<Pick<PrivateMemoryStore, 'searchTermsWithScores'>>
   grants: Pick<GrantStore, 'policyRevision' | 'canDisclose'>
   continuity?: Pick<ContinuityStore, 'continuityRevision' | 'getResumedCheckpoint' | 'listCheckpoints'>
   learning?: Pick<LearningStore, 'learningRevision' | 'getSettings' | 'listProcedures' | 'hasProactiveNotice' | 'recordProactiveNotice'>
@@ -151,24 +151,20 @@ export function createContextRetriever(deps: {
       mode: selectedCheckpoint ? 'resume' : 'normal',
     })
 
-    const projHits = terms.length > 0
-      ? deps.privateStore.searchTerms(input.projectScope, terms, { limit: budget.maxItems })
-      : []
-    const globHits = terms.length > 0
-      ? deps.privateStore.searchTerms(GLOBAL_SCOPE, terms, { limit: Math.min(4, budget.maxItems) })
-      : []
-
-    const candidates: Array<{ scopeKind: 'project' | 'global'; scope: string; item: PrivateMemoryItem; rankIndex: number }> = []
-    for (let i = 0; i < projHits.length; i++) {
-      candidates.push({ scopeKind: 'project', scope: input.projectScope, item: projHits[i], rankIndex: i })
+    const search = (scopeKind: CandidateInput['scopeKind'], scope: string, limit: number): CandidateInput[] => {
+      if (terms.length === 0) return []
+      if (deps.privateStore.searchTermsWithScores) {
+        return deps.privateStore.searchTermsWithScores(scope, terms, { limit })
+          .map((row) => ({ ...row, scopeKind, scope }))
+      }
+      return deps.privateStore.searchTerms(scope, terms, { limit })
+        .map((item, rankIndex) => ({ item, rankIndex, scopeKind, scope }))
     }
-    for (let i = 0; i < globHits.length; i++) {
-      candidates.push({ scopeKind: 'global', scope: GLOBAL_SCOPE, item: globHits[i], rankIndex: i })
-    }
-
-    const ranked = rankMemoryCandidates(candidates, terms, input.nowMs)
-
-    const allowed = ranked.filter(({ scopeKind, scope, item }) =>
+    const candidates = [
+      ...search('project', input.projectScope, budget.maxItems),
+      ...search('global', GLOBAL_SCOPE, Math.min(4, budget.maxItems)),
+    ]
+    const permitted = ({ scopeKind, scope, item }: CandidateInput) =>
       deps.grants.canDisclose({
         scope,
         purpose: 'chat',
@@ -176,8 +172,8 @@ export function createContextRetriever(deps: {
         dataClass: dataClassFor(scopeKind, item),
         isApprovedLocal: input.isApprovedLocal,
         nowMs: input.nowMs,
-      }),
-    )
+      })
+    const { selected: allowed } = evaluateMemoryCandidates(candidates.filter(permitted), terms, input.nowMs)
 
     let handoffLines: string[] = []
     let hasHandoff = false
@@ -300,16 +296,7 @@ export function createContextRetriever(deps: {
       return undefined
     }
 
-    const rechecked = allowed.filter(({ scopeKind, scope, item }) =>
-      deps.grants.canDisclose({
-        scope,
-        purpose: 'chat',
-        destination: input.destination,
-        dataClass: dataClassFor(scopeKind, item),
-        isApprovedLocal: input.isApprovedLocal,
-        nowMs: input.nowMs,
-      }),
-    )
+    const rechecked = allowed.filter(permitted)
     if (rechecked.length === 0 && handoffLines.length === 0) {
       recordSample(input.projectScope, startMs, {
         injected: false,
@@ -323,12 +310,8 @@ export function createContextRetriever(deps: {
       return undefined
     }
 
-    const block = formatReferenceBlock(
-      rechecked.map(({ scopeKind, item }) => ({
-        scopeKind,
-        kind: item.kind,
-        body: item.body,
-      })),
+    const { block, rendered } = renderReferenceBlock(
+      rechecked.map(({ scopeKind, item }) => ({ scopeKind, ...item })),
       {
         maxChars: budget.maxChars,
         maxItems: budget.maxItems,
@@ -356,7 +339,7 @@ export function createContextRetriever(deps: {
       injected: Boolean(block),
       skippedSlow: false,
       estimatedTokens: block ? Math.ceil(block.length / 4) : 0,
-      itemCount: rechecked.length,
+      itemCount: rendered.length,
       hasHandoff,
       hasSuggestion,
       hasGraphify,
