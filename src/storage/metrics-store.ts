@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { Database } from 'bun:sqlite'
+import type { SqliteDb } from './db.js'
 import { isValidScope } from './scope.js'
 
 export type RetrievalSampleInput = {
@@ -66,9 +66,42 @@ function percentile(sorted: readonly number[], p: number): number {
   return sorted[idx]
 }
 
+type TimedSample = RetrievalSampleInput & { nowMs: number }
+export type MetricsBuffer = ReturnType<typeof createMetricsBuffer>
+
+export function createMetricsBuffer(store: Pick<MetricsStore, 'recordSamplesBatch' | 'pruneMetrics'>) {
+  const pending = new Set<TimedSample>()
+  let overflow = 0
+
+  function push(input: RetrievalSampleInput, nowMs = Date.now()): void {
+    if (pending.size >= 500) {
+      pending.delete(pending.values().next().value!)
+      overflow++
+    }
+    pending.add({ ...input, nowMs })
+  }
+
+  function snapshot() {
+    const samples = Array.from(pending)
+    return {
+      write: (transaction?: SqliteDb['runImmediate']) => samples.length ? store.recordSamplesBatch(samples, transaction) : 0,
+      acknowledge: () => { for (const sample of samples) pending.delete(sample) },
+    }
+  }
+
+  function flush(): number {
+    const batch = snapshot()
+    const count = batch.write()
+    batch.acknowledge()
+    return count
+  }
+
+  return { push, pendingCount: () => pending.size, overflowCount: () => overflow, snapshot, flush }
+}
+
 export type MetricsStore = ReturnType<typeof createMetricsStore>
 
-export function createMetricsStore(db: Database) {
+export function createMetricsStore(db: SqliteDb) {
   function assertScope(scope: string): void {
     if (!isValidScope(scope)) throw new Error('Invalid scope')
   }
@@ -100,20 +133,23 @@ export function createMetricsStore(db: Database) {
         nowMs,
       ],
     )
+  }
 
-    const cutoff = nowMs - 30 * DAY_MS
-    db.run('DELETE FROM retrieval_metrics WHERE scope=? AND created_at < ?', [input.scope, cutoff])
-    const count = db.query<{ cnt: number }, [string]>(
-      'SELECT count(*) AS cnt FROM retrieval_metrics WHERE scope=?',
-    ).get(input.scope)?.cnt ?? 0
-    if (count > MAX_ROWS_PER_SCOPE) {
-      db.run(
-        `DELETE FROM retrieval_metrics WHERE scope=? AND id IN (
-          SELECT id FROM retrieval_metrics WHERE scope=? ORDER BY created_at ASC LIMIT ?
-        )`,
-        [input.scope, input.scope, count - MAX_ROWS_PER_SCOPE],
-      )
-    }
+  function recordSamplesBatch(samples: readonly TimedSample[], transaction = db.runImmediate): number {
+    return transaction(() => {
+      for (const sample of samples) recordRetrievalSample(sample, sample.nowMs)
+      return samples.length
+    })
+  }
+
+  function pruneMetrics(scope: string, nowMs = Date.now()): number {
+    assertScope(scope)
+    return db.run(
+      `DELETE FROM retrieval_metrics WHERE scope=? AND (created_at < ? OR rowid IN (
+        SELECT rowid FROM retrieval_metrics WHERE scope=? ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?
+      ))`,
+      [scope, nowMs - 30 * DAY_MS, scope, MAX_ROWS_PER_SCOPE],
+    ).changes
   }
 
   function summarizeRetrieval(scope: string, nowMs = Date.now()): RetrievalStatsSummary {
@@ -184,6 +220,8 @@ export function createMetricsStore(db: Database) {
 
   return {
     recordRetrievalSample,
+    recordSamplesBatch,
+    pruneMetrics,
     summarizeRetrieval,
   }
 }

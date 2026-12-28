@@ -2,14 +2,15 @@ import { formatCheckpointLines } from '../continuity/checkpoint.js'
 import { queryGraphifySummary } from '../integrations/graphify.js'
 import { selectCompanionLines } from '../skills/companions.js'
 import type { CheckpointRecord, ContinuityStore } from '../storage/continuity-store.js'
+import type { SqliteDb } from '../storage/db.js'
 import type { DataClass, GrantStore } from '../storage/grants.js'
 import type { LearningStore } from '../storage/learning-store.js'
-import type { MetricsStore } from '../storage/metrics-store.js'
+import { createMetricsBuffer, type MetricsBuffer, type MetricsStore } from '../storage/metrics-store.js'
 import type { PrivateMemoryItem, PrivateMemoryStore } from '../storage/private-memory.js'
 import { GLOBAL_SCOPE } from '../storage/scope.js'
 import type { SkillStore } from '../storage/skill-store.js'
 import { computeContextBudget } from './budget.js'
-import { pickProactiveCandidate, type ProactiveCandidate } from './proactive.js'
+import { createProactiveNoticeBuffer, pickProactiveCandidate, type ProactiveCandidate } from './proactive.js'
 import { buildSearchTerms, formatReferenceBlock, REFERENCE_OVERHEAD_CHARS, sanitizeReferenceLine } from './query.js'
 import { rankMemoryCandidates } from './ranking.js'
 
@@ -26,10 +27,29 @@ export function createContextRetriever(deps: {
   continuity?: Pick<ContinuityStore, 'continuityRevision' | 'getResumedCheckpoint' | 'listCheckpoints'>
   learning?: Pick<LearningStore, 'learningRevision' | 'getSettings' | 'listProcedures' | 'hasProactiveNotice' | 'recordProactiveNotice'>
   skills?: Pick<SkillStore, 'skillRevision' | 'listCompanions'>
-  metrics?: Pick<MetricsStore, 'recordRetrievalSample'>
+  companionsReady?: () => boolean
+  metrics?: Pick<MetricsStore, 'recordSamplesBatch' | 'pruneMetrics'>
+  metricsBuffer?: MetricsBuffer
   maxLatencyMs?: number
 }) {
   const maxLatencyMs = deps.maxLatencyMs ?? 200
+
+  const metrics = deps.metricsBuffer ?? (deps.metrics && createMetricsBuffer(deps.metrics))
+  const notices = deps.learning && createProactiveNoticeBuffer(deps.learning)
+
+  function flushBuffers(runImmediate: SqliteDb['runImmediate']): { notices: number } {
+    if (!metrics?.pendingCount() && !notices?.pendingCount()) return { notices: 0 }
+    const samples = metrics?.snapshot()
+    const suggestions = notices?.snapshot()
+    const count = runImmediate(() => {
+      // The outer transaction commits both batches together.
+      samples?.write((fn) => fn())
+      return suggestions?.write() ?? 0
+    })
+    samples?.acknowledge()
+    suggestions?.acknowledge()
+    return { notices: count }
+  }
 
   function recordSample(
     scope: string,
@@ -45,9 +65,9 @@ export function createContextRetriever(deps: {
     },
     nowMs?: number,
   ): void {
-    if (!deps.metrics) return
+    if (!metrics) return
     try {
-      deps.metrics.recordRetrievalSample(
+      metrics.push(
         {
           scope,
           latencyMs: Math.round(performance.now() - startMs),
@@ -199,6 +219,7 @@ export function createContextRetriever(deps: {
       const proactiveCap = Math.min(360, remainingForBlock, Math.max(0, Math.floor(budget.maxChars * 0.4) - usedChars))
       pendingProactive = pickProactiveCandidate({
         learning: deps.learning,
+        hasSeenNotice: notices?.hasSeen,
         scope: input.projectScope,
         taskKey: input.sessionId,
         queryTerms: terms,
@@ -211,6 +232,7 @@ export function createContextRetriever(deps: {
 
     if (
       deps.skills &&
+      (deps.companionsReady?.() ?? true) &&
       terms.length > 0 &&
       deps.grants.canDisclose({
         scope: input.projectScope,
@@ -326,9 +348,9 @@ export function createContextRetriever(deps: {
       }, input.nowMs)
       return undefined
     }
-    if (pendingProactive && block && input.sessionId && block.includes(sanitizeReferenceLine(pendingProactive.line))) {
+    if (pendingProactive && block && input.sessionId && block.includes('\n' + sanitizeReferenceLine(pendingProactive.line) + '\n')) {
       hasSuggestion = true
-      deps.learning?.recordProactiveNotice(input.projectScope, input.sessionId, pendingProactive.noticeKey, input.nowMs)
+      notices?.markSeen(input.projectScope, input.sessionId, pendingProactive.noticeKey, input.nowMs)
     }
     recordSample(input.projectScope, startMs, {
       injected: Boolean(block),
@@ -342,5 +364,5 @@ export function createContextRetriever(deps: {
     return block
   }
 
-  return { retrieveForChat }
+  return { retrieveForChat, flushBuffers, discardSession: notices?.discardSession }
 }

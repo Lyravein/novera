@@ -4,7 +4,7 @@ One-line responsibility index for modules under `src/`:
 
 - `src/server.ts`: OpenCode server plugin entrypoint wiring storage, local control server, lifecycle hooks, and coarse health RPC.
 - `src/adapters/opencode/lifecycle.ts`: OpenCode lifecycle adapter for verified capture, sanitized checkpointing, session deletion and revert cleanup, model limits, and `context` injection.
-- `src/adapters/opencode/skills.ts`: OpenCode skill transform/reload adapter publishing active `novera-*` skills and reconciling manual-skill companions.
+- `src/adapters/opencode/skills.ts`: OpenCode skill publishing, event-driven refresh and companion readiness after reconciliation.
 - `src/tui.tsx`: OpenCode TUI plugin entrypoint registering `/novera` commands, help picker, panel/router views, and footer/sidebar status slots.
 - `src/rpc.ts`: Shared Zod schemas and coarse health RPC contract (`status`, `doctorSummary`).
 - `src/storage/index.ts`: SQLite initialization, owner-only path checks, WAL/FTS5 verification, and pre-migration snapshots.
@@ -28,7 +28,7 @@ One-line responsibility index for modules under `src/`:
 - `src/storage/skill-types.ts`: Skill store domain types, constants, and SQLite row mappers.
 - `src/storage/skill-companions-store.ts`: Skill evaluation and manual-skill companion fingerprint SQLite operations.
 - `src/storage/skill-store.ts`: Learned skill versions (active + 5), promotions, rollbacks, disables, and forget invalidation.
-- `src/storage/metrics-store.ts`: Aggregate 30-day retrieval latency, token estimates, slow-skip counters, and daily trend summaries.
+- `src/storage/metrics-store.ts`: Buffer up to 500 retrieval samples per location, persist batches, prune scoped history and summarize trends.
 - `src/integrations/graphify.ts`: Optional read-only `graphify-out/graph.json` inspector and secret-filtered module summary selector.
 - `src/diagnostics/logger.ts`: Privacy-sanitized diagnostic logger emitting component and error codes without private content.
 - `src/diagnostics/platform.ts`: Honest host platform compatibility matrix (`linux-x64` verified; `win32-x64` unverified pending host test) and privacy-safe `/novera doctor` summary formatter.
@@ -40,11 +40,11 @@ One-line responsibility index for modules under `src/`:
 - `src/learning/episodes.ts`: Normalized command outcome observation, failure-to-recovery episode capture, and failing-procedure demotion.
 - `src/learning/reflection.ts`: Single-concurrency reflection worker with lease validation, generation checks, and deterministic offline fallback.
 - `src/learning/retention.ts`: Retention sweep wrapper archiving old candidates and purging expired episodes, checkpoints, notices, and jobs.
-- `src/learning/scheduler.ts`: Opportunistic idle maintenance scheduler triggering debounced reflection and periodic retention sweeps.
+- `src/learning/scheduler.ts`: Lease-gated idle retrieval flushes, debounced reflection and periodic retention sweeps.
 - `src/inference/selector.ts`: Reflection model selector enforcing `auto`/`custom`/`local`/`offline` policy and verified-free cost checks.
 - `src/retrieval/budget.ts`: Dynamic context token/char budget computation from active model context/output limits and resume mode.
 - `src/retrieval/ranking.ts`: Weighted relevance scoring (BM25, exact token overlap, scope/origin, kind, recency) with noise cutoff.
-- `src/retrieval/proactive.ts`: Deduplicated per-task proactive procedure suggestions and quarantined-conflict notices.
+- `src/retrieval/proactive.ts`: Select procedure suggestions and conflict notices, deduplicate pending and stored notices, and buffer rendered notices.
 - `src/retrieval/query.ts`: User objective extraction, English/Indonesian alias expansion, and bounded `<novera-reference>` formatting.
 - `src/retrieval/context.ts`: Scoped FTS5 and continuity retrieval gated by `canDisclose`, model budget, and revision/policy rechecks.
 - `src/continuity/checkpoint.ts`: Secret-filtered manual and automated checkpoint drafting, compaction staging, and stale-handoff formatting.

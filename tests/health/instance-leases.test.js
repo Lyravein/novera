@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -13,14 +14,28 @@ import { createLeaseStore } from '../../dist/storage/lease-store.js'
 import { MIGRATIONS } from '../../dist/storage/schema.js'
 
 function createShim(raw) {
+  function prepare(sql) {
+    const stmt = raw.prepare(sql)
+    return { get: (...p) => stmt.get(...p), all: (...p) => stmt.all(...p), finalize() {} }
+  }
   return {
-    query: (sql) => {
-      const s = raw.prepare(sql)
-      return { get: (...p) => s.get(...p), all: (...p) => s.all(...p) }
-    },
+    prepare, query: prepare,
+    close: () => raw.close(),
     run: (sql, p = []) => raw.prepare(sql).run(...p),
     exec: (sql) => raw.exec(sql),
-    transaction: (fn) => Object.assign(fn, { immediate: fn }),
+    transaction: (fn) => ({
+      immediate() {
+        raw.exec('BEGIN IMMEDIATE')
+        try {
+          const result = fn()
+          raw.exec('COMMIT')
+          return result
+        } catch (error) {
+          raw.exec('ROLLBACK')
+          throw error
+        }
+      },
+    }),
   }
 }
 
@@ -57,13 +72,15 @@ test('createIdleLearningScheduler coordinates per-scope leases across owners wit
   let nowMs = 100_000
   let runCountA = 0
   let runCountB = 0
+  let paused = false
+  const flushed = []
 
   const mkDeps = (scope, owner, onRun) => ({
     scope,
     worktree: '/tmp/proj',
     learning: {
       getSettings: () => ({
-        scope, inferenceMode: 'offline', customModel: null, paused: false, localOnlyDisclosure: false, updatedAt: 0,
+        scope, inferenceMode: 'offline', customModel: null, paused, localOnlyDisclosure: false, updatedAt: 0,
       }),
       listJobs: () => [{ id: 'j1', status: 'queued' }],
       runRetention: () => ({ archivedCandidates: 0, purgedEpisodes: 0, purgedCheckpoints: 0, purgedNotices: 0, purgedJobs: 0 }),
@@ -77,6 +94,7 @@ test('createIdleLearningScheduler coordinates per-scope leases across owners wit
     privateStore: { runImmediate: (fn) => fn() },
     isBusy: () => false,
     leaseStore,
+    flushPendingRetrievalBuffers: () => flushed.push(scope),
     leaseOwner: owner,
     leaseTtlMs: 5_000,
     now: () => nowMs,
@@ -93,10 +111,16 @@ test('createIdleLearningScheduler coordinates per-scope leases across owners wit
   await schedB.runNow()
   assert.equal(runCountA, 0)
   assert.equal(runCountB, 1)
+  assert.deepEqual(flushed, [scopeB])
 
   // Release owner-1 on scopeA -> owner-2 acquires, runs, and releases
   leaseStore.release(scopeA, 'owner-1')
+  paused = true
   await schedA.runNow()
+  assert.deepEqual(flushed, [scopeB])
+  paused = false
+  await schedA.runNow()
+  assert.deepEqual(flushed, [scopeB, scopeA])
   assert.equal(runCountA, 1)
   assert.equal(leaseStore.tryAcquire(scopeA, 'owner-1', 5_000, nowMs), true)
 
@@ -283,4 +307,68 @@ test('createBootstrapRunner acquires, renews, and releases per-scope leases and 
     rmSync(root, { recursive: true, force: true })
     raw.close()
   }
+})
+
+test('server reload and shutdown flush pending retrieval once per location even while paused', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'novera-flush-'))
+  const dir = join(root, 'project')
+  mkdirSync(dir)
+  const env = ['XDG_DATA_HOME', 'LOCALAPPDATA', 'XDG_RUNTIME_DIR']
+  const previous = env.map((key) => process.env[key])
+  for (const key of env) {
+    process.env[key] = join(root, key)
+    mkdirSync(process.env[key], { mode: 0o700 })
+  }
+  resetOperationalLogForTests()
+  // Exercise the real plugin setup and teardown with Node's SQLite driver.
+  const source = "import { DatabaseSync } from 'node:sqlite'; " + createShim.toString() +
+    ' export class Database { constructor(file) { return createShim(new DatabaseSync(file)) } }'
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier !== 'bun:sqlite') return next(specifier, context)
+      return { url: 'data:text/javascript,' + encodeURIComponent(source), shortCircuit: true }
+    },
+  })
+  const hooks = {}
+  const reg = { async dispose() {} }
+  const ctx = {
+    location: { directory: dir, project: { id: 'fixture' } },
+    rpc: { register: () => reg },
+    provider: { get: () => ({ settings: { baseURL: 'http://localhost' } }) },
+    session: { get: () => ({ location: { directory: dir } }), hook(name, fn) { hooks[name] = fn; return reg } },
+    tool: { hook: () => reg },
+  }
+  const ask = async (sessionID) => {
+    const event = { sessionID, system: [], model: { providerID: 'local', id: 'model' },
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'pytest' }] }] }
+    await hooks.context(event)
+    assert.match(event.system[0]?.text, /Use pytest/)
+  }
+  let close, raw
+  t.after(async () => {
+    await close?.()
+    raw?.close()
+    hook.deregister()
+    resetOperationalLogForTests()
+    env.forEach((key, i) => {
+      if (previous[i] === undefined) delete process.env[key]
+      else process.env[key] = previous[i]
+    })
+    rmSync(root, { recursive: true, force: true })
+  })
+  close = await server.setup(ctx)
+  assert.equal(typeof hooks.context, 'function')
+  raw = new DatabaseSync(join(process.env.XDG_DATA_HOME, 'novera', 'novera.db'))
+  raw.exec("INSERT INTO learning_settings SELECT id, 'offline', NULL, 1, 0, 1 FROM projects")
+  raw.exec("INSERT INTO procedures SELECT 'p1', id, 'pytest', 'test-run', 'Tests', 'Use pytest', '[\"pytest\"]', 'project', 'active', .9, 3, 0, 0, 1, 1, 1 FROM projects")
+  const counts = () => ['retrieval_metrics', 'proactive_notices'].map((table) =>
+    raw.prepare('SELECT count(*) AS n FROM ' + table).get().n)
+  await ask('first')
+  assert.deepEqual(counts(), [0, 0])
+  close = await server.setup(ctx)
+  assert.deepEqual(counts(), [1, 1])
+  await ask('second')
+  await close()
+  await close()
+  assert.deepEqual(counts(), [2, 2])
 })

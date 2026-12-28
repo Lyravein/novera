@@ -48,24 +48,25 @@ export async function attachLifecycleHooks(deps: {
   learning?: LearningStore
   skills?: SkillStore
   metrics?: MetricsStore
-  refreshManualSkills?: () => Promise<unknown>
+  companionsReady?: () => boolean
   onIdle?: (reason: 'execution-idle' | 'recovery') => void
   onDiagnostic?: (component: 'lifecycle', code: string, error?: unknown) => void
 }): Promise<{
+  flushPendingRetrievalBuffers(): void
   dispose(): Promise<void>
   activeExecutionCount(): number
   eventStreamState(): 'active' | 'dead' | 'unavailable'
 }> {
-  const { ctx, scope, memory, privateStore, grants, continuity, learning, skills, metrics, refreshManualSkills, onIdle, onDiagnostic } = deps
+  const { ctx, scope, memory, privateStore, grants, continuity, learning, skills, metrics, companionsReady, onIdle, onDiagnostic } = deps
   const emitDiag = (code: string, error?: unknown) => {
     if (onDiagnostic) onDiagnostic('lifecycle', code, error)
     else logDiagnostic('lifecycle', code, error)
   }
   if (!ctx.session?.hook || !ctx.session?.get || !ctx.tool?.hook || !ctx.provider?.get) {
-    return { async dispose() {}, activeExecutionCount: () => 0, eventStreamState: () => 'unavailable' }
+    return { flushPendingRetrievalBuffers() {}, async dispose() {}, activeExecutionCount: () => 0, eventStreamState: () => 'unavailable' }
   }
 
-  const retriever = createContextRetriever({ privateStore, grants, continuity, learning, skills, metrics })
+  const retriever = createContextRetriever({ privateStore, grants, continuity, learning, skills, metrics, companionsReady })
   const scopedMem = memory(scope.id)
   const activeExecutions = new Set<string>()
   const sessionTrack = new Map<string, SessionTrackEntry>()
@@ -199,8 +200,10 @@ export async function attachLifecycleHooks(deps: {
     commit?.()
   }
 
+  const ac = new AbortController()
   const contextReg = await ctx.session.hook('context', async (event) => {
     try {
+      if (ac.signal.aborted) return
       const token = sessionToken(event.sessionID)
       if (!(await ownsSession(event.sessionID)) || sessions.get(event.sessionID) !== token) return
       token.purged = false
@@ -215,9 +218,6 @@ export async function attachLifecycleHooks(deps: {
       trackSession(event.sessionID, { goal: queryText || undefined, modelId: destination })
       const isApprovedLocal = await isLocalProvider(event.model.providerID)
       const modelLimits = await resolveModelLimits(event.model.providerID, event.model.id)
-      if (skills && refreshManualSkills && skills.listCompanions(scope.id, { limit: 1 }).length > 0) {
-        await refreshManualSkills()
-      }
       if (sessions.get(event.sessionID) !== token) return
       const block = retriever.retrieveForChat({
         projectScope: scope.id,
@@ -293,7 +293,6 @@ export async function attachLifecycleHooks(deps: {
     }
   })
 
-  const ac = new AbortController()
   let streamState: 'active' | 'dead' | 'unavailable' =
     typeof ctx.event?.subscribe === 'function' ? 'active' : 'unavailable'
   if (ctx.event?.subscribe) {
@@ -324,6 +323,7 @@ export async function attachLifecycleHooks(deps: {
             activeExecutions.delete(id)
             stagedCompactions.delete(id)
             sessionTrack.delete(id)
+            retriever.discardSession?.(scope.id, id)
             deps.sessionPurge.purge(scope.id, id)
           } else if (ev.type === 'session.shell.ended') {
             if (sessions.get(ev.data.sessionID)?.purged) continue
@@ -441,6 +441,7 @@ export async function attachLifecycleHooks(deps: {
   }
 
   return {
+    flushPendingRetrievalBuffers() { retriever.flushBuffers(privateStore.runImmediate) },
     activeExecutionCount: () => activeExecutions.size,
     eventStreamState: () => streamState,
     async dispose() {

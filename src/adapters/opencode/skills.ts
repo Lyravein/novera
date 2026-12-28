@@ -24,6 +24,7 @@ export async function attachSkillAdapter(deps: {
   skills: SkillStore
   skillsRootDir: () => string
 }): Promise<{
+  companionsReady(): boolean
   getInstalledManualSkills(): readonly InstalledSkillRef[]
   refreshManualSkills(): Promise<readonly InstalledSkillRef[]>
   syncAndReload(): Promise<void>
@@ -60,6 +61,7 @@ export async function attachSkillAdapter(deps: {
 
   if (!ctx.skill?.transform) {
     return {
+      companionsReady: () => false,
       getInstalledManualSkills: () => latestManualSkills,
       async refreshManualSkills() {
         return latestManualSkills
@@ -71,18 +73,42 @@ export async function attachSkillAdapter(deps: {
     }
   }
 
+  const ac = new AbortController()
+  let manualSkillsDirty = true
+  let refreshGeneration = 0
+  let reloading = 0
+
   async function refreshManualSkills(): Promise<readonly InstalledSkillRef[]> {
+    manualSkillsDirty = true
+    const generation = ++refreshGeneration
     try {
-      if (ctx.skill?.list) {
+      if (ctx.skill?.list && !ac.signal.aborted) {
         const res = await ctx.skill.list({ location: { directory: scope.directory } })
-        const list = Array.isArray(res) ? res : (res?.data ?? [])
-        latestManualSkills = toManualRefs(list)
-        reconcileCompanions({ store: skills, scope: scope.id, installedManualSkills: latestManualSkills })
+        if (generation !== refreshGeneration || ac.signal.aborted) return latestManualSkills
+        const list = Array.isArray(res) ? res : res?.data
+        if (!Array.isArray(list)) return latestManualSkills
+        const manual = toManualRefs(list)
+        reconcileCompanions({ store: skills, scope: scope.id, installedManualSkills: manual })
+        latestManualSkills = manual
+        manualSkillsDirty = false
       }
     } catch {
-      // Keep last known manual skills snapshot.
+      // A failed refresh leaves companion guidance unavailable until reconciliation succeeds.
     }
     return latestManualSkills
+  }
+
+  async function reloadAndRefresh() {
+    manualSkillsDirty = true
+    reloading++
+    try {
+      await ctx.skill?.reload?.()
+      await refreshManualSkills()
+    } catch {
+      manualSkillsDirty = true
+    } finally {
+      reloading--
+    }
   }
 
   const reg = await ctx.skill.transform((editor) => {
@@ -111,37 +137,23 @@ export async function attachSkillAdapter(deps: {
     }
   })
 
-  try {
-    if (ctx.skill.reload) {
-      await ctx.skill.reload()
-    }
-    await refreshManualSkills()
-  } catch {
-    // Graceful degradation on skill list/reload errors.
-  }
+  await reloadAndRefresh()
 
-  const ac = new AbortController()
   if (ctx.event?.subscribe) {
     ;(async () => {
       for await (const _ev of ctx.event.subscribe({ types: ['skill.updated'], signal: ac.signal })) {
-        await refreshManualSkills()
+        void refreshManualSkills()
       }
     })().catch(() => {})
   }
 
   return {
+    companionsReady: () => !manualSkillsDirty && reloading === 0 && !ac.signal.aborted,
     getInstalledManualSkills: () => latestManualSkills,
     refreshManualSkills,
     async syncAndReload() {
       reconcileDisk()
-      try {
-        if (ctx.skill?.reload) {
-          await ctx.skill.reload()
-        }
-        await refreshManualSkills()
-      } catch {
-        // Ignore reload errors.
-      }
+      await reloadAndRefresh()
     },
     async dispose() {
       ac.abort()

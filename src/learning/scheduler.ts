@@ -32,6 +32,7 @@ export function createIdleLearningScheduler(deps: {
   leaseStore?: LeaseStore
   leaseOwner?: string
   leaseTtlMs?: number
+  flushPendingRetrievalBuffers?: (nowMs: number) => void
   withMaintenanceTimeout?: <T>(fn: () => T) => T
   debounceMs?: number
   recoveryDebounceMs?: number
@@ -77,6 +78,7 @@ export function createIdleLearningScheduler(deps: {
       }
 
       const ts = now()
+      if (deps.flushPendingRetrievalBuffers) withTimeout(() => deps.flushPendingRetrievalBuffers!(ts))
       if (ts - lastReflectAt >= reflectCooldownMs) {
         const jobs = deps.learning.listJobs(deps.scope, 10)
         const hasPending = jobs.some((job) => job.status === 'queued' || job.status === 'deferred')

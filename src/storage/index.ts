@@ -399,7 +399,7 @@ export async function openStorage() {
     continuity: activeDb ? createContinuityStore(activeDb) : undefined,
     learning: activeDb ? createLearningStore(activeDb) : undefined,
     skills: activeDb ? createSkillStore(activeDb) : undefined,
-    metrics: activeDb ? createMetricsStore(activeDb) : undefined,
+    metrics: activeDb ? createMetricsStore(wrapBunDatabase(activeDb)) : undefined,
     walPending: () => activeDb ? isWalTruncatePending(wrapBunDatabase(activeDb)) : false,
     sessionPurge: activeDb ? createSessionPurge(wrapBunDatabase(activeDb)) : undefined,
     leases: activeDb ? createLeaseStore(wrapBunDatabase(activeDb)) : undefined,

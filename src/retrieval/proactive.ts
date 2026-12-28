@@ -1,5 +1,55 @@
 import { validateMemoryBody } from '../privacy/filter.js'
+import type { SqliteDb } from '../storage/db.js'
 import type { LearningStore } from '../storage/learning-store.js'
+
+type Notice = { scope: string; taskKey: string; noticeKey: string; nowMs: number }
+
+export function createProactiveNoticeBuffer(learning: Pick<LearningStore, 'hasProactiveNotice' | 'recordProactiveNotice'>) {
+  const pending = new Map<string, Notice>()
+  let overflow = 0
+
+  function hasSeen(scope: string, taskKey: string, noticeKey: string): boolean {
+    return pending.has(JSON.stringify([scope, taskKey, noticeKey])) || learning.hasProactiveNotice(scope, taskKey, noticeKey)
+  }
+
+  function markSeen(scope: string, taskKey: string, noticeKey: string, nowMs = Date.now()): void {
+    if (hasSeen(scope, taskKey, noticeKey)) return
+    if (pending.size >= 500) {
+      pending.delete(pending.keys().next().value!)
+      overflow++
+    }
+    pending.set(JSON.stringify([scope, taskKey, noticeKey]), { scope, taskKey, noticeKey, nowMs })
+  }
+
+  function discardSession(scope: string, taskKey: string): void {
+    for (const [key, notice] of pending) {
+      if (notice.scope === scope && notice.taskKey === taskKey) pending.delete(key)
+    }
+  }
+
+  function snapshot() {
+    const entries = Array.from(pending)
+    return {
+      write() {
+        for (const [, n] of entries) learning.recordProactiveNotice(n.scope, n.taskKey, n.noticeKey, n.nowMs)
+        return entries.length
+      },
+      acknowledge() {
+        for (const [key, n] of entries) if (pending.get(key) === n) pending.delete(key)
+      },
+    }
+  }
+
+  function flush(runImmediate: SqliteDb['runImmediate']): number {
+    if (!pending.size) return 0
+    const batch = snapshot()
+    const count = runImmediate(batch.write)
+    batch.acknowledge()
+    return count
+  }
+
+  return { hasSeen, markSeen, discardSession, snapshot, flush, pendingCount: () => pending.size, overflowCount: () => overflow }
+}
 
 export type ProactiveCandidate = {
   line: string
@@ -12,12 +62,14 @@ export type ProactiveCandidate = {
  */
 export function pickProactiveCandidate(deps: {
   learning: Pick<LearningStore, 'listProcedures' | 'hasProactiveNotice'>
+  hasSeenNotice?: LearningStore['hasProactiveNotice']
   scope: string
   taskKey: string
   queryTerms: readonly string[]
   maxChars: number
 }): ProactiveCandidate | undefined {
   if (deps.maxChars <= 0 || deps.queryTerms.length === 0) return undefined
+  const hasSeen = deps.hasSeenNotice ?? deps.learning.hasProactiveNotice
   const querySet = new Set(deps.queryTerms.map((t) => t.toLowerCase()))
 
   const active = deps.learning.listProcedures(deps.scope, { statuses: ['active'], limit: 15 })
@@ -26,7 +78,7 @@ export function pickProactiveCandidate(deps: {
     const matches = proc.triggerTerms.some((t) => querySet.has(t.toLowerCase()))
     if (!matches) continue
     const noticeKey = `proc:${proc.id}:${proc.verifiedTasks}`
-    if (deps.learning.hasProactiveNotice(deps.scope, deps.taskKey, noticeKey)) continue
+    if (hasSeen(deps.scope, deps.taskKey, noticeKey)) continue
     const line = `- [suggestion/procedure conf ${proc.confidence.toFixed(2)}] ${proc.title}: ${proc.guidance} (recommendation only; confirm before acting)`
     const checked = validateMemoryBody(line)
     if (!checked.ok || line.length > deps.maxChars) continue
@@ -38,7 +90,7 @@ export function pickProactiveCandidate(deps: {
     const matches = proc.triggerTerms.some((t) => querySet.has(t.toLowerCase()))
     if (!matches) continue
     const noticeKey = `conflict:${proc.category}`
-    if (deps.learning.hasProactiveNotice(deps.scope, deps.taskKey, noticeKey)) continue
+    if (hasSeen(deps.scope, deps.taskKey, noticeKey)) continue
     const line = `- [conflict/quarantined] Conflicting guidance in ${proc.category}; verify current project state before acting.`
     const checked = validateMemoryBody(line)
     if (!checked.ok || line.length > deps.maxChars) continue

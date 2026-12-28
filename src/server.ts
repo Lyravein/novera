@@ -100,11 +100,8 @@ export default Plugin.define({
           ? 'no-project-directory'
           : 'scope-unavailable'
     let controlServer: { close(): Promise<void> } | undefined
-    let lifecycle: {
-      dispose(): Promise<void>
-      activeExecutionCount(): number
-      eventStreamState(): 'active' | 'dead' | 'unavailable'
-    } | undefined
+    let lifecycle: Awaited<ReturnType<typeof attachLifecycleHooks>> | undefined
+    let flushPendingRetrievalBuffers: ((nowMs: number) => void) | undefined
     let idleScheduler: IdleLearningScheduler | undefined
     let skillAdapter: Awaited<ReturnType<typeof attachSkillAdapter>> | undefined
     let runtimeDegradedCode: string | undefined
@@ -132,6 +129,10 @@ export default Plugin.define({
             logDiagnostic('skills', 'attach_failed', error)
             if (finding === 'ok') finding = 'skills unavailable'
           }
+        }
+        flushPendingRetrievalBuffers = (nowMs) => {
+          lifecycle?.flushPendingRetrievalBuffers()
+          storage.metrics?.pruneMetrics(scope.id, nowMs)
         }
         const grants = storage.grants
         const listCatalogModels = async (): Promise<CatalogModelInfo[]> => {
@@ -200,6 +201,7 @@ export default Plugin.define({
               privateStore: storage.privateStore,
               isBusy: () => (lifecycle?.activeExecutionCount() ?? 0) > 0,
               leaseStore: storage.leases,
+              flushPendingRetrievalBuffers,
               withMaintenanceTimeout: storage.withMaintenanceTimeout,
               onError: (code, err) => {
                 runtimeDegradedCode = `learning:${code}`.slice(0, 64)
@@ -219,7 +221,7 @@ export default Plugin.define({
             learning: storage.learning,
             skills: storage.skills,
             metrics: storage.metrics,
-            refreshManualSkills: skillAdapter?.refreshManualSkills,
+            companionsReady: skillAdapter?.companionsReady ?? (() => false),
             onIdle: (reason) => idleScheduler?.schedule(reason),
             onDiagnostic: (component, code, err) => {
               runtimeDegradedCode = `${component}:${code}`.slice(0, 64)
@@ -294,7 +296,13 @@ export default Plugin.define({
                 await controlServer?.close()
               } finally {
                 try {
-                  storage.close()
+                  try {
+                    storage.withMaintenanceTimeout?.(() => flushPendingRetrievalBuffers?.(Date.now()))
+                  } catch (error) {
+                    logDiagnostic('storage', 'retrieval_flush_failed', error)
+                  } finally {
+                    storage.close()
+                  }
                 } finally {
                   activeSetupCount = Math.max(0, activeSetupCount - 1)
                   if (logConfigured && activeSetupCount === 0) {
