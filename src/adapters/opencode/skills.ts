@@ -99,12 +99,15 @@ export async function attachSkillAdapter(deps: {
   }
 
   async function reloadAndRefresh() {
+    refreshGeneration++
     manualSkillsDirty = true
     reloading++
     try {
       await ctx.skill?.reload?.()
       await refreshManualSkills()
     } catch {
+      // Invalidate any list requests started while the reload was in flight.
+      refreshGeneration++
       manualSkillsDirty = true
     } finally {
       reloading--

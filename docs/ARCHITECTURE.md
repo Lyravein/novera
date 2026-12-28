@@ -4,7 +4,7 @@ One-line responsibility index for modules under `src/`:
 
 - `src/server.ts`: OpenCode server plugin entrypoint wiring storage, local control server, lifecycle hooks, and coarse health RPC.
 - `src/adapters/opencode/lifecycle.ts`: OpenCode lifecycle adapter for verified capture, sanitized checkpointing, session deletion and revert cleanup, model limits, and `context` injection.
-- `src/adapters/opencode/skills.ts`: OpenCode skill publishing, event-driven refresh and companion readiness after reconciliation.
+- `src/adapters/opencode/skills.ts`: OpenCode skill publishing and event-driven reconciliation that discards stale list responses across reloads.
 - `src/tui.tsx`: OpenCode TUI plugin entrypoint registering `/novera` commands, help picker, panel/router views, and footer/sidebar status slots.
 - `src/rpc.ts`: Shared Zod schemas and coarse health RPC contract (`status`, `doctorSummary`).
 - `src/storage/index.ts`: SQLite initialization, owner-only path checks, WAL/FTS5 verification, and pre-migration snapshots.

@@ -10,6 +10,7 @@ import { createBootstrapRunner } from '../../dist/continuity/bootstrap.js'
 import { resetOperationalLogForTests } from '../../dist/diagnostics/logger.js'
 import { createIdleLearningScheduler } from '../../dist/learning/scheduler.js'
 import { wrapBunDatabase } from '../../dist/storage/db.js'
+import { resolveDataDir } from '../../dist/storage/fs-guard.js'
 import { createLeaseStore } from '../../dist/storage/lease-store.js'
 import { MIGRATIONS } from '../../dist/storage/schema.js'
 
@@ -358,7 +359,7 @@ test('server reload and shutdown flush pending retrieval once per location even 
   })
   close = await server.setup(ctx)
   assert.equal(typeof hooks.context, 'function')
-  raw = new DatabaseSync(join(process.env.XDG_DATA_HOME, 'novera', 'novera.db'))
+  raw = new DatabaseSync(join(resolveDataDir(), 'novera.db'))
   raw.exec("INSERT INTO learning_settings SELECT id, 'offline', NULL, 1, 0, 1 FROM projects")
   raw.exec("INSERT INTO procedures SELECT 'p1', id, 'pytest', 'test-run', 'Tests', 'Use pytest', '[\"pytest\"]', 'project', 'active', .9, 3, 0, 0, 1, 1, 1 FROM projects")
   const counts = () => ['retrieval_metrics', 'proactive_notices'].map((table) =>

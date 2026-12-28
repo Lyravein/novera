@@ -217,6 +217,34 @@ test('registered context stays read-only for empty, blocked, slow, error and suc
   assert.equal(await ask('pytest'), undefined)
 })
 
+test('a failed reload invalidates skill lists started before and during the reload', async (t) => {
+  const { directory, deps } = fixture(t)
+  const skill = { transform: () => ({ async dispose() {} }), list: async () => [] }
+  const adapter = await attachSkillAdapter({
+    ctx: { skill }, scope: { id: scope, directory }, skills: deps.skills, skillsRootDir: () => directory,
+  })
+  t.after(() => adapter.dispose())
+  assert.equal(adapter.companionsReady(), true)
+  for (const timing of ['before', 'during']) {
+    let finishList, failReload
+    skill.list = () => new Promise((resolve) => { finishList = resolve })
+    skill.reload = () => new Promise((_resolve, reject) => { failReload = reject })
+    let pendingList
+    if (timing === 'before') pendingList = adapter.refreshManualSkills()
+    const reload = adapter.syncAndReload()
+    if (timing === 'during') pendingList = adapter.refreshManualSkills()
+    failReload(Error('reload failed'))
+    await reload
+    finishList([{ id: 'stale', name: 'stale', content: 'stale' }])
+    await pendingList
+    assert.equal(adapter.companionsReady(), false, timing)
+    assert.deepEqual(adapter.getInstalledManualSkills(), [])
+    skill.list = async () => []
+    await adapter.refreshManualSkills()
+    assert.equal(adapter.companionsReady(), true)
+  }
+})
+
 test('a failed commit retains both snapshots and retry persists exactly once', (t) => {
   const { raw, db, deps } = fixture(t)
   const metricsBuffer = metrics.createMetricsBuffer(deps.metrics)
