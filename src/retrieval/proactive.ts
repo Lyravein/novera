@@ -12,7 +12,7 @@ export function createProactiveNoticeBuffer(learning: Pick<LearningStore, 'hasPr
   let overflow = 0
 
   function generation(scope: string, taskKey: string) {
-    return buffer?.generation?.(scope, sessionDigest(scope, taskKey))
+    return buffer && JSON.stringify([buffer.generation?.(scope, sessionDigest(scope, taskKey)), buffer.noticeGeneration?.(scope)])
   }
 
   function hasSeen(scope: string, taskKey: string, noticeKey: string): boolean {
@@ -35,6 +35,14 @@ export function createProactiveNoticeBuffer(learning: Pick<LearningStore, 'hasPr
     for (const [key, notice] of pending) {
       if (notice.scope === scope && notice.taskKey === taskKey) pending.delete(key)
     }
+  }
+
+  function hasSession(scope: string, taskKey: string): boolean {
+    const stamp = generation(scope, taskKey)
+    for (const notice of pending.values()) {
+      if (notice.scope === scope && notice.taskKey === taskKey && notice.generation === stamp) return true
+    }
+    return false
   }
 
   function snapshot() {
@@ -63,7 +71,8 @@ export function createProactiveNoticeBuffer(learning: Pick<LearningStore, 'hasPr
     return count
   }
 
-  return { hasSeen, markSeen, discardSession, snapshot, flush, pendingCount: () => pending.size, overflowCount: () => overflow }
+  return { generation, hasSeen, markSeen, discardSession, hasSession, snapshot, flush,
+    pendingCount: () => pending.size, overflowCount: () => overflow }
 }
 
 export type ProactiveCandidate = {

@@ -10,7 +10,7 @@ import type { PrivateMemoryItem, PrivateMemoryStore } from '../storage/private-m
 import { GLOBAL_SCOPE } from '../storage/scope.js'
 import type { SkillStore } from '../storage/skill-store.js'
 import { auxiliaryId, beginAdmission, SURFACES, type AdmissionTraceBuffer, type AdmissionDecision, type AdmissionSurface, type SurfacePolicy, type TraceInput } from './admission-trace.js'
-import { checkpointSource, memorySource, sourceSignature, type ReferenceSource, type SourceStores } from './reference-sources.js'
+import { checkpointSource, finalizeSourceAuthority, memorySource, sourcePermitted, sourceSignature, sourcesAuthorityStamp, sourcesGeneration, type MemoryReferenceSource, type PermissionCheck, type ReferenceSource, type SourceStores } from './reference-sources.js'
 import { computeContextBudget } from './budget.js'
 import { createProactiveNoticeBuffer, pickProactiveCandidate, type ProactiveCandidate } from './proactive.js'
 import { buildSearchTerms, renderReferenceBlock, REFERENCE_OVERHEAD_CHARS } from './query.js'
@@ -126,9 +126,9 @@ export function createContextRetriever(deps: SourceStores & {
     if (blocked()) {
       return attempt.finish('abstained', 'disabled_by_policy')
     }
-    const disclose = (owner = scope, dataClass: DataClass = 'project-fact') => deps.grants.canDisclose({
-      scope: owner, purpose: 'chat', destination: input.destination, dataClass, isApprovedLocal: input.isApprovedLocal, nowMs,
-    })
+    const disclose = (owner = scope, dataClass: DataClass = 'project-fact', at = nowMs) => sourcePermitted(deps, {
+      worktree: worktree ?? '', destination: input.destination, isApprovedLocal: input.isApprovedLocal, nowMs,
+    }, owner, dataClass, at)
     const seen = new Set(input.contextLines?.map(line => line.trim().toLowerCase()))
     const duplicate = (body: string) => seen.has(body.trim().toLowerCase())
     const projectAllowed = disclose()
@@ -136,17 +136,26 @@ export function createContextRetriever(deps: SourceStores & {
     const continuity = enabled('checkpoint') && projectAllowed && worktree ? deps.continuity : undefined
     const learning = enabled('proactive') && projectAllowed && terms.length && sessionId ? deps.learning : undefined
     const skills = enabled('companion') && projectAllowed && terms.length && (deps.companionsReady?.() ?? true) ? deps.skills : undefined
-    const revisions = () => JSON.stringify([
-      deps.grants.policyRevision(scope), memory && deps.grants.policyRevision(GLOBAL_SCOPE),
-      enabled('memory') && (memory || continuity) && deps.privateStore.scopeRevision(scope), memory && deps.privateStore.scopeRevision(GLOBAL_SCOPE),
-      continuity?.continuityRevision(scope, worktree!), learning?.learningRevision(scope), skills?.skillRevision(scope),
-    ])
-    const initial = revisions()
+    const graphifyEnabled = enabled('graphify') && projectAllowed && Boolean(worktree) && terms.length > 0
+    const snapshot = () => sourcesGeneration(deps, scope, {
+      worktree,
+      sessionId,
+      memory: Boolean(enabled('memory') && (memory || continuity)),
+      globalMemory: Boolean(memory),
+      continuity: Boolean(continuity && worktree),
+      learning: Boolean(learning),
+      skills: Boolean(skills),
+      graphify: graphifyEnabled,
+    })
+    const initial = snapshot()
     const auxiliaryItem = (surface: AdmissionSurface, id: string, decision: AdmissionDecision) => attempt.item({
       surface, sourceScope: scope, opaqueId: auxiliaryId(scope, surface, id), decision, score: null, rankPos: null,
     })
     let selectedCheckpoint: CheckpointRecord | undefined
     let open: CheckpointRecord[] = []
+    let checkpointGroup: { lines: string[]; sources: ReferenceSource[] } | undefined
+    let checkpointRefs: MemoryReferenceSource[] = []
+    let checkpointMaxChars = 0
     if (continuity && worktree) {
       const resumed = continuity.getResumedCheckpoint(scope, worktree)
       const owned = (cp: CheckpointRecord) => cp.scope === scope && cp.worktree === worktree && cp.status !== 'completed'
@@ -207,8 +216,10 @@ export function createContextRetriever(deps: SourceStores & {
       for (const source of sources) {
         if (source.surface !== 'memory') auxiliaryItem(source.surface, source.surface === 'graphify' ? 'summary' : source.id, 'filtered_budget')
       }
-      auxiliary.push({ lines, sources })
+      const group = { lines, sources }
+      auxiliary.push(group)
       handoffLines.push(...lines)
+      return group
     }
     function remaining(limit: number, fraction: number) {
       const used = handoffLines.reduce((total, line) => total + line.length + 1, 0)
@@ -216,19 +227,29 @@ export function createContextRetriever(deps: SourceStores & {
         Math.floor(budget.maxChars * fraction) - used))
     }
     if (selectedCheckpoint) {
-      const activeFacts = new Set<string>()
+      const activeRefs: MemoryReferenceSource[] = []
       if (enabled('memory') && selectedCheckpoint.memoryRefs.length) {
+        const wanted = new Set(selectedCheckpoint.memoryRefs)
         for (const item of deps.privateStore.list(scope, { limit: 50, offset: 0 }).items) {
-          if (item.scope === scope && disclose(scope, dataClassFor('project', item))) activeFacts.add(item.fact)
+          if (item.scope === scope && wanted.has(item.fact) && disclose(scope, dataClassFor('project', item))) {
+            activeRefs.push(memorySource(item, dataClassFor('project', item)))
+          }
         }
       }
-      const lines = formatCheckpointLines(selectedCheckpoint, { activeFactKeys: activeFacts, maxChars: budget.checkpointMaxChars, nowMs })
-      append(lines, [checkpointSource(selectedCheckpoint, activeFacts)])
+      checkpointRefs = activeRefs
+      checkpointMaxChars = budget.checkpointMaxChars
+      const lines = formatCheckpointLines(selectedCheckpoint, {
+        activeFactKeys: new Set(activeRefs.map(ref => ref.fact)), maxChars: budget.checkpointMaxChars, nowMs,
+      })
+      checkpointGroup = append(lines, [checkpointSource(selectedCheckpoint, activeRefs)])
     } else if (open.length > 1) {
       append([`- [handoff/available] Multiple open handoffs (${open.length}) exist for this worktree; run /novera resume to choose.`],
         open.map(cp => checkpointSource(cp)))
     }
     let pendingProactive: ProactiveCandidate | undefined
+    const noticeGeneration = learning && sessionId
+      ? (attempt.noticeStamp ?? notices?.generation(scope, sessionId))
+      : undefined
     if (learning && sessionId) {
       const sources: ReferenceSource[] = []
       pendingProactive = pickProactiveCandidate({
@@ -253,19 +274,84 @@ export function createContextRetriever(deps: SourceStores & {
       })
       append(lines, sources)
     }
-    if (enabled('graphify') && projectAllowed && worktree && terms.length) {
+    if (graphifyEnabled && worktree) {
       const sources: ReferenceSource[] = []
       const lines = queryGraphifySummary(worktree, terms, remaining(280, 0.3), signature => {
         sources.push({ ...project, surface: 'graphify', signature })
       }, duplicate, reason => auxiliaryItem('graphify', 'summary', reason))
       append(lines, sources)
     }
-    if (revisions() !== initial || blocked()) {
+    const gateBlocked = () => {
       for (const row of attempt.items.values()) if (row.decision === 'filtered_budget') row.decision = 'filtered_revision'
       return attempt.finish('abstained', 'gate_blocked')
     }
-    const rechecked = selected.filter(permitted)
-    if (handoffLines.length && !disclose()) {
+    const memoryMatches = (source: MemoryReferenceSource) => {
+      if (typeof deps.privateStore.getByFact !== 'function') return true
+      const current = deps.privateStore.getByFact(source.scope, source.fact)
+      return !!current && current.revision === source.revision &&
+        memorySource(current, source.dataClass).signature === source.signature
+    }
+    const validateSources = () => {
+      const authorityStamp = sourcesAuthorityStamp(deps)
+      if (snapshot() !== initial || blocked()) return undefined
+      const validationBefore = snapshot()
+      const selectedCurrent = selected.map(candidate =>
+        memoryMatches(memorySource(candidate.item, dataClassFor(candidate.scopeKind, candidate.item))))
+      const refsCurrent = checkpointRefs.map(memoryMatches)
+      const validationAfter = snapshot()
+      if (selectedCurrent.some(current => !current) || refsCurrent.some(current => !current) ||
+        validationAfter !== validationBefore || validationAfter !== initial || blocked()) {
+        return undefined
+      }
+      const finalNow = nowMs ?? Date.now()
+      const projectAllowedFinal = disclose(scope, 'project-fact', finalNow)
+      const selectedChecks: PermissionCheck[] = selected.map((candidate, index) => {
+        const dataClass = dataClassFor(candidate.scopeKind, candidate.item)
+        return {
+          scope: candidate.scope,
+          dataClass,
+          allowed: selectedCurrent[index] && candidate.scope === candidate.item.scope &&
+            disclose(candidate.scope, dataClass, finalNow),
+        }
+      })
+      const refChecks: PermissionCheck[] = checkpointRefs.map((ref, index) => ({
+        scope: ref.scope,
+        dataClass: ref.dataClass,
+        allowed: refsCurrent[index] && disclose(ref.scope, ref.dataClass, finalNow),
+      }))
+      const checks: PermissionCheck[] = [...selectedChecks, ...refChecks]
+      if (handoffLines.length) checks.push({ scope, dataClass: 'project-fact', allowed: projectAllowedFinal })
+      const authority = finalizeSourceAuthority(deps, {
+        worktree: worktree ?? '', destination: input.destination, isApprovedLocal: input.isApprovedLocal, nowMs,
+      }, { stamp: authorityStamp, blocked, checks, nowMs: finalNow })
+      return { authority, projectAllowedFinal }
+    }
+    let validated = validateSources()
+    if (validated?.authority.stampChanged && !blocked() && snapshot() === initial) {
+      validated = validateSources()
+    }
+    if (!validated || validated.authority.mutated) return gateBlocked()
+    const { authority, projectAllowedFinal } = validated
+    const rechecked = selected.filter((_, index) => authority.allowed[index])
+    const currentRefs = checkpointRefs.filter((_, index) =>
+      authority.allowed[selected.length + index])
+    const projectAllowedFinalAfter = handoffLines.length
+      ? authority.allowed[selected.length + checkpointRefs.length]
+      : projectAllowedFinal
+    for (const candidate of selected) {
+      if (rechecked.includes(candidate)) continue
+      const row = attempt.items.get('memory' + candidate.item.opaqueId)
+      if (row?.decision === 'filtered_budget') row.decision = 'filtered_grant'
+    }
+    if (checkpointGroup && selectedCheckpoint && currentRefs.length !== checkpointRefs.length) {
+      checkpointGroup.lines = formatCheckpointLines(selectedCheckpoint, {
+        activeFactKeys: new Set(currentRefs.map(ref => ref.fact)), maxChars: checkpointMaxChars, nowMs,
+      })
+      checkpointGroup.sources = [checkpointSource(selectedCheckpoint, currentRefs)]
+      handoffLines.length = 0
+      for (const group of auxiliary) handoffLines.push(...group.lines)
+    }
+    if (handoffLines.length && !projectAllowedFinalAfter) {
       for (const row of attempt.items.values()) if (row.surface !== 'memory') row.decision = 'filtered_grant'
       handoffLines.length = 0
     }
@@ -279,14 +365,14 @@ export function createContextRetriever(deps: SourceStores & {
         hasHandoff: false, hasSuggestion: false, hasGraphify: false }, nowMs)
       return attempt.finish('skipped_slow', null)
     }
-    const sources = rendered.map(item => memorySource(item, dataClassFor(item.scopeKind, item)))
+    const sources: ReferenceSource[] = rendered.map(item => memorySource(item, dataClassFor(item.scopeKind, item)))
     for (const group of auxiliary) {
       if (group.lines.some(line => renderedLines.has(line))) sources.push(...group.sources)
     }
     if (block) input.onRendered?.(sources, budget.mode)
     const hasSuggestion = sources.some(source => source.surface === 'proactive')
     if (pendingProactive && hasSuggestion && sessionId) {
-      notices?.markSeen(scope, sessionId, pendingProactive.noticeKey, nowMs, attempt.stamp?.owner)
+      notices?.markSeen(scope, sessionId, pendingProactive.noticeKey, nowMs, noticeGeneration)
     }
     recordSample(scope, startMs, {
       injected: Boolean(block), skippedSlow: false, estimatedTokens: block ? Math.ceil(block.length / 4) : 0,
@@ -307,5 +393,8 @@ export function createContextRetriever(deps: SourceStores & {
     notices?.discardSession(scope, sessionId)
     deps.traceBuffer?.discardSession(scope, sessionId)
   }
-  return { retrieveForChat, flushBuffers, discardSession }
+  function hasPendingSession(scope: string, sessionId: string) {
+    return Boolean(notices?.hasSession(scope, sessionId) || deps.traceBuffer?.hasPendingSession(scope, sessionId))
+  }
+  return { retrieveForChat, flushBuffers, discardSession, hasPendingSession }
 }

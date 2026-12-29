@@ -1,3 +1,4 @@
+import { createProactiveNoticeBuffer } from '../../dist/retrieval/proactive.js'
 import { auxiliaryId } from '../../dist/storage/admission-types.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -290,6 +291,19 @@ test('content scan removes the entire fact when only an inactive revision matche
   })
 })
 
+test('content purge removes memory metadata only together with its parent memory', (t) => {
+  const env = fixture(t)
+  const { approve, scope, raw, privateStore } = env
+  const pref = privateStore.remember(scope, { kind: 'preference', body: 'Unrelated local body' })
+  assert.equal(raw.prepare('SELECT count(*) AS n FROM memory_meta WHERE scope=? AND fact=?').get(scope, pref.fact).n, 1)
+  approve(scan('preference'))
+  const kept = privateStore.getByFact(scope, pref.fact)
+  assert.equal(kept?.body, pref.body)
+  assert.equal(kept?.kind, 'preference')
+  assert.equal(kept?.origin, 'explicit-user')
+  assert.equal(raw.prepare('SELECT count(*) AS n FROM memory_meta WHERE scope=? AND fact=?').get(scope, pref.fact).n, 1)
+})
+
 test('forget removes verified evidence and orphan observations while preserving unrelated sources', (t) => {
   const env = fixture(t)
   const { approve, scope, shim, raw } = env
@@ -576,4 +590,41 @@ test('admission storage refuses unscoped, raw, and foreign identifiers, and remo
   purgeByContentScan({ db }, scope, marker)
   assert.deepEqual(store.listRecent(scope), [])
   assertClean(env, marker, () => {}, { extra: [item.opaqueId] })
+})
+
+test('content cleanup fences pending-only and persisted notices across two windows, but not after rollback', t => {
+  const env = fixture(t)
+  const { scope, other, learning } = env
+  const second = otherWindow(env)
+  const queue = createProactiveNoticeBuffer(createLearningStore(second.db), createAdmissionTraceBuffer(second.admission))
+  const task = tag('pendingnotice')
+  queue.markSeen(scope, task, 'pending')
+  queue.markSeen(other, task, 'foreign')
+  env.rollback(scan(task))
+  assert.equal(queue.hasSeen(scope, task, 'pending'), true)
+  env.approve(scan(task))
+  assert.equal(queue.hasSeen(scope, task, 'pending'), false)
+  assert.equal(queue.flush(second.db.runImmediate), 1)
+  assert.equal(learning.hasProactiveNotice(other, task, 'foreign'), true)
+  queue.markSeen(scope, task, 'stored')
+  learning.recordProactiveNotice(scope, task, 'stored')
+  env.approve(scan(task))
+  assert.equal(queue.flush(second.db.runImmediate), 0)
+  assert.equal(learning.hasProactiveNotice(scope, task, 'stored'), false)
+})
+
+test('session purge fences pending-only notices across windows and leaves other scopes intact', t => {
+  const env = fixture(t)
+  const { scope, other, learning } = env
+  const second = otherWindow(env)
+  const queue = createProactiveNoticeBuffer(createLearningStore(second.db), createAdmissionTraceBuffer(second.admission))
+  const id = 'session-notice'
+  queue.markSeen(scope, id, 'pending')
+  queue.markSeen(other, id, 'foreign')
+  assert.equal(queue.hasSession(scope, id), true)
+  createSessionPurge(env.db).purge(scope, id)
+  assert.equal(queue.hasSession(scope, id), false)
+  assert.equal(queue.flush(second.db.runImmediate), 1)
+  assert.equal(learning.hasProactiveNotice(scope, id, 'pending'), false)
+  assert.equal(learning.hasProactiveNotice(other, id, 'foreign'), true)
 })

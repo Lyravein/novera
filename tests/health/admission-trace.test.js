@@ -2,6 +2,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ABSTAIN_REASONS, createAdmissionTraceBuffer } from '../../dist/retrieval/admission-trace.js'
 import { createContextRetriever } from '../../dist/retrieval/context.js'
+import { buildSearchTerms } from '../../dist/retrieval/query.js'
+import { createTurnRetriever } from '../../dist/retrieval/turn-cache.js'
+import v8 from 'node:v8'
+import vm from 'node:vm'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -43,6 +47,26 @@ function fixture(t) {
   return { raw, db, store, deps, worktree, traceBuffer, ask: createContextRetriever(deps).retrieveForChat }
 }
 
+for (const word of ['constructor', '__proto__', 'toString', 'valueOf']) {
+  test(`checkpoint containing ${word} preserves unrelated memory retrieval`, t => {
+    const { ask, deps, worktree, traceBuffer } = fixture(t)
+    deps.privateStore.remember(scope, { kind: 'fact', body: 'Use violet icons' })
+    deps.continuity.upsertCheckpoint({ scope, worktree, sessionId: 'earlier', status: 'open',
+      goal: 'Refactor ' + word, currentState: 'Pending', completedWork: [], decisions: [],
+      blockers: [], openTasks: [], nextSteps: [], memoryRefs: [] })
+
+    assert.match(ask({ ...input, worktree }), /Use violet icons/)
+    const [event] = traceBuffer.snapshotPending(scope)
+    assert.equal(event.outcome, 'injected')
+    assert.ok(event.items.some(i => i.surface === 'checkpoint' && i.decision === 'filtered_coverage'))
+  })
+}
+
+test('prototype names remain ordinary terms while valid aliases fill the 12-term budget', () => {
+  const words = 'constructor __proto__ toString valueOf test violet icons parser module'
+  assert.deepEqual(buildSearchTerms(words), [...words.toLowerCase().split(' '), 'runner', 'vitest', 'jest'])
+})
+
 test('buffer bounds, validates and merges decisions and acknowledges only committed snapshots', t => {
   const { traceBuffer, db, store } = fixture(t)
   const rows = Array.from({ length: 501 }, (_, i) => ({ ...admissionEvent(scope), createdAt: Date.now() + i }))
@@ -57,6 +81,24 @@ test('buffer bounds, validates and merges decisions and acknowledges only commit
     [[rows[500].id, false], [rows[499].id, true]])
   assert.equal(traceBuffer.flush(db.runImmediate), 499)
   assert.equal(traceBuffer.pendingCount(), 0)
+})
+
+test('listRecent revalidates pending events once after an unrelated write', t => {
+  const { ask, deps, traceBuffer } = fixture(t)
+  deps.privateStore.remember(scope, { kind: 'fact', body: 'Use violet icons' })
+  assert.match(ask(input), /Use violet icons/)
+  const otherScope = '22222222-2222-4222-8222-222222222222'
+  const getByFact = deps.privateStore.getByFact
+  let perturb = 1
+  t.mock.method(deps.privateStore, 'getByFact', (...args) => {
+    const result = getByFact(...args)
+    if (perturb-- > 0) deps.privateStore.remember(otherScope, { kind: 'note', body: 'unrelated' })
+    return result
+  })
+  const first = traceBuffer.listRecent(scope)
+  assert.equal(first.length, 1)
+  assert.equal(first[0].pending, true)
+  assert.equal(traceBuffer.listRecent(scope).length, 1)
 })
 
 test('one closed decision per attempt, with no raw context in traces', t => {
@@ -277,4 +319,95 @@ test('policy and empty intent abstentions remain pending until idle flush and re
   assert.equal(traceBuffer.pendingCount(), 0)
   assert.equal(store.listRecent(scope).length, 2)
   assert.equal(store.listRecent(scope).some(row => row.id === expired.id), false)
+})
+
+function collectibleRefs() {
+  v8.setFlagsFromString('--expose-gc')
+  return vm.runInNewContext('gc')
+}
+
+test('queued initial validators never retain raw query text or context lines', async t => {
+  const { ask, deps, traceBuffer, worktree } = fixture(t)
+  deps.privateStore.remember(scope, { kind: 'fact', body: 'violet icons retained' })
+  const refs = (() => {
+    const query = new String('violet icons')
+    const lines = [new String('unrelated context line')]
+    const queryRef = new WeakRef(query)
+    const linesRef = new WeakRef(lines)
+    assert.match(ask({ ...input, worktree, queryText: query, contextLines: lines }), /violet icons retained/)
+    return [queryRef, linesRef]
+  })()
+  const gc = collectibleRefs()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  gc(); gc()
+  assert.equal(traceBuffer.pendingCount() > 0, true)
+  assert.deepEqual(refs.map(ref => ref.deref()), [undefined, undefined])
+})
+
+test('queued cache validation and reuse never re-read raw query or context fields', async t => {
+  const { deps, traceBuffer, worktree } = fixture(t)
+  deps.privateStore.remember(scope, { kind: 'fact', body: 'violet icons retained' })
+  const retriever = createContextRetriever(deps)
+  const turns = createTurnRetriever(deps, retriever.retrieveForChat)
+  let armed = false
+  let reads = 0
+  const request = Object.defineProperties({
+    projectScope: scope, sessionId: 'sess-cache', worktree, userMessageId: 'u1',
+    destination: 'local/model', isApprovedLocal: true,
+  }, {
+    queryText: { enumerable: true, get() {
+      reads++
+      if (armed) throw new Error('raw query reread')
+      return 'violet icons'
+    } },
+    contextLines: { enumerable: true, get() {
+      reads++
+      if (armed) throw new Error('raw context reread')
+      return ['unrelated context line']
+    } },
+  })
+  const block = turns.retrieveForTurn(request)
+  assert.match(block, /violet icons retained/)
+  const snapshotReads = reads
+  traceBuffer.snapshotPending(scope)
+  assert.equal(reads, snapshotReads)
+  armed = true
+  assert.equal(turns.retrieveForTurn(request), block)
+  assert.equal(reads, snapshotReads)
+  armed = false
+})
+
+test('queued cache validators do not retain raw query text or context lines after cache clear', async t => {
+  const { deps, traceBuffer, worktree } = fixture(t)
+  deps.privateStore.remember(scope, { kind: 'fact', body: 'violet icons retained' })
+  const retriever = createContextRetriever(deps)
+  const turns = createTurnRetriever(deps, retriever.retrieveForChat)
+  const refs = (() => {
+    const query = new String('violet icons')
+    const lines = [new String('unrelated context line')]
+    const queryRef = new WeakRef(query)
+    const linesRef = new WeakRef(lines)
+    assert.match(turns.retrieveForTurn({
+      projectScope: scope, sessionId: 'sess-cache-gc', worktree, userMessageId: 'u1',
+      destination: 'local/model', isApprovedLocal: true, queryText: query, contextLines: lines,
+    }), /violet icons retained/)
+    turns.clear()
+    return [queryRef, linesRef]
+  })()
+  const gc = collectibleRefs()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  gc(); gc()
+  assert.equal(traceBuffer.pendingCount() > 0, true)
+  assert.deepEqual(refs.map(ref => ref.deref()), [undefined, undefined])
+})
+
+test('persisted decisions win before filtering a pending page for abstentions', t => {
+  const { traceBuffer, store, deps } = fixture(t)
+  const item = deps.privateStore.remember(scope, { kind: 'note', body: 'Synthetic item' })
+  const committed = admissionEvent(scope, item)
+  store.recordBatch([committed])
+  traceBuffer.push({ ...admissionEvent(scope), id: committed.id })
+  const other = admissionEvent(scope)
+  traceBuffer.push(other)
+  assert.deepEqual(traceBuffer.listRecent(scope, { onlyAbstained: true }).map(e => e.id), [other.id])
 })

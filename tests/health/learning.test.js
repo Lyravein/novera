@@ -7,6 +7,7 @@ import { createReflectionWorker } from '../../dist/learning/reflection.js'
 import { createIdleLearningScheduler } from '../../dist/learning/scheduler.js'
 import { createContextRetriever } from '../../dist/retrieval/context.js'
 import { selectProactiveLines } from '../../dist/retrieval/proactive.js'
+import { deterministicUuid } from '../../dist/learning/capture.js'
 import { createLearningStore } from '../../dist/storage/learning-store.js'
 import { MIGRATIONS } from '../../dist/storage/schema.js'
 
@@ -65,6 +66,11 @@ test('classifyCommandSignal normalizes commands and strips env secrets', () => {
     triggerTerms: ['test', 'tests', 'runner', 'vitest'],
   })
   assert.equal(classifyCommandSignal('echo hello'), undefined)
+  assert.equal(classifyCommandSignal('echo pytest'), undefined)
+  assert.equal(classifyCommandSignal('cat vitest.config.ts'), undefined)
+  assert.equal(classifyCommandSignal('grep -r pytest .'), undefined)
+  assert.equal(classifyCommandSignal('npm install vitest')?.category, 'pkg-install')
+  assert.equal(classifyCommandSignal('npx --yes vitest run')?.toolTag, 'runner:vitest')
 })
 
 test('reflection worker avoids fabricating evidence on retry and respects generation drift', async () => {
@@ -601,6 +607,276 @@ test('observeCommandOutcome fences unattributed reuse credit unless explicitly a
     assert.equal(procAfterExplicit?.verifiedTasks, 2)
     assert.equal(procAfterExplicit?.reuseSuccesses, 2)
     assert.equal(procAfterExplicit?.status, 'active')
+  } finally {
+    raw.close()
+  }
+})
+
+test('ambiguous chains and misplaced python module flags never teach runners or failed reflection', () => {
+  const raw = new DatabaseSync(':memory:')
+  const shim = {
+    query: (sql) => { const s = raw.prepare(sql); return { get: (...p) => s.get(...p), all: (...p) => s.all(...p) } },
+    prepare: (sql) => { const s = raw.prepare(sql); return { get: (...p) => s.get(...p), all: (...p) => s.all(...p) } },
+    run: (sql, p = []) => raw.prepare(sql).run(...p),
+    exec: (sql) => raw.exec(sql),
+    transaction: (fn) => Object.assign(fn, { immediate: fn }),
+  }
+  try {
+    for (const sql of MIGRATIONS) shim.exec(sql)
+    const scope = '11111111-1111-4111-8111-111111111111'
+    const learning = createLearningStore(shim)
+    for (const command of ['true || npx --yes vitest run', 'python3 -c "pass" -m pytest']) {
+      assert.equal(classifyCommandSignal(command), undefined)
+      const failed = observeCommandOutcome({
+        learning, scope, worktree: '/tmp/wt', taskKey: 'task-fake',
+        source: deterministicUuid('tool', 'fake:' + command), command, succeeded: false, nowMs: 2000,
+      })
+      assert.equal(failed.enqueuedReflection, false)
+    }
+    const recovered = observeCommandOutcome({
+      learning, scope, worktree: '/tmp/wt', taskKey: 'task-real',
+      source: deterministicUuid('tool', 'real'), command: 'python3 -m pytest tests/', succeeded: true, nowMs: 3000,
+    })
+    assert.equal(recovered.enqueuedReflection, false)
+    assert.equal(classifyCommandSignal('python3 -m pytest tests/')?.toolTag, 'runner:pytest')
+    assert.equal(learning.listJobs(scope).length, 0)
+  } finally {
+    raw.close()
+  }
+})
+
+test('listing commands after a failure do not create false recovery jobs', () => {
+  const raw = new DatabaseSync(':memory:')
+  const shim = {
+    query: (sql) => { const s = raw.prepare(sql); return { get: (...p) => s.get(...p), all: (...p) => s.all(...p) } },
+    prepare: (sql) => { const s = raw.prepare(sql); return { get: (...p) => s.get(...p), all: (...p) => s.all(...p) } },
+    run: (sql, p = []) => raw.prepare(sql).run(...p),
+    exec: (sql) => raw.exec(sql),
+    transaction: (fn) => Object.assign(fn, { immediate: fn }),
+  }
+  try {
+    for (const sql of MIGRATIONS) shim.exec(sql)
+    const scope = '11111111-1111-4111-8111-111111111111'
+    const worktree = '/tmp/wt'
+    const learning = createLearningStore(shim)
+    const negative = ['pytest --collect-only', 'npx --yes vitest list', 'node app.js --test',
+      'pnpm exec vitest list', 'uv run pytest --collect-only', 'npx jest src --listTests',
+      'jest --cache --listTests', 'jest --cache --list-tests', 'jest --showConfig',
+      'jest --show-config', 'jest --clear-cache', 'pytest --fixtures', 'pytest --cache-show',
+      'pytest --setup-plan', 'pytest --setup-only', 'python3 -m pytest --setup-plan tests/']
+    for (const [index, command] of negative.entries()) {
+      const taskKey = `task-listing-${index}`
+      observeCommandOutcome({
+        learning, scope, worktree, taskKey,
+        source: deterministicUuid('tool', `listing-fail-${index}`),
+        command: 'npx vitest run', succeeded: false, nowMs: 1000 + index * 10,
+      })
+      const listed = observeCommandOutcome({
+        learning, scope, worktree, taskKey,
+        source: deterministicUuid('tool', `listing-ok-${index}`),
+        command, succeeded: true, nowMs: 1001 + index * 10,
+      })
+      assert.equal(listed.enqueuedReflection, false, command)
+      assert.equal(
+        learning.findLatestFailedEpisode(scope, worktree, taskKey, 'test-run')?.attempted,
+        'runner:vitest',
+        command,
+      )
+    }
+    assert.equal(learning.listJobs(scope).length, 0)
+    const genuineTask = 'task-genuine-recovery'
+    observeCommandOutcome({
+      learning, scope, worktree, taskKey: genuineTask,
+      source: deterministicUuid('tool', 'genuine-fail'),
+      command: 'npx vitest run', succeeded: false, nowMs: 2000,
+    })
+    const genuine = observeCommandOutcome({
+      learning, scope, worktree, taskKey: genuineTask,
+      source: deterministicUuid('tool', 'genuine-ok'),
+      command: 'python3 -m pytest tests/', succeeded: true, nowMs: 2001,
+    })
+    assert.equal(genuine.enqueuedReflection, true)
+    for (const [taskKey, command, failedCommand] of [
+      ['task-cache-clear-recovery', 'pytest --cache-clear tests/', 'npx vitest run'],
+      ['task-vitest-path-list-recovery', 'vitest ./tests/list', 'pytest tests/'],
+    ]) {
+      observeCommandOutcome({
+        learning, scope, worktree, taskKey,
+        source: deterministicUuid('tool', taskKey + '-fail'),
+        command: failedCommand, succeeded: false, nowMs: 3000,
+      })
+      const recovered = observeCommandOutcome({
+        learning, scope, worktree, taskKey,
+        source: deterministicUuid('tool', taskKey + '-ok'),
+        command, succeeded: true, nowMs: 3001,
+      })
+      assert.equal(recovered.enqueuedReflection, true, command)
+    }
+  } finally {
+    raw.close()
+  }
+})
+
+test('conditional chains and wrapper option values never teach fake runners or reflections', () => {
+  const raw = new DatabaseSync(':memory:')
+  const shim = {
+    query: (sql) => { const s = raw.prepare(sql); return { get: (...p) => s.get(...p), all: (...p) => s.all(...p) } },
+    prepare: (sql) => { const s = raw.prepare(sql); return { get: (...p) => s.get(...p), all: (...p) => s.all(...p) } },
+    run: (sql, p = []) => raw.prepare(sql).run(...p),
+    exec: (sql) => raw.exec(sql),
+    transaction: (fn) => Object.assign(fn, { immediate: fn }),
+  }
+  try {
+    for (const sql of MIGRATIONS) shim.exec(sql)
+    const scope = '11111111-1111-4111-8111-111111111111'
+    const worktree = '/tmp/wt'
+    const learning = createLearningStore(shim)
+
+    const chain = 'false && npx --yes vitest run'
+    assert.equal(classifyCommandSignal(chain), undefined)
+    const chainFailed = observeCommandOutcome({
+      learning, scope, worktree, taskKey: 'task-chain',
+      source: deterministicUuid('tool', 'chain-fail'), command: chain,
+      succeeded: false, nowMs: 1000,
+    })
+    assert.equal(chainFailed.enqueuedReflection, false)
+    assert.equal(learning.findLatestFailedEpisode(scope, worktree, 'task-chain', 'test-run'), undefined)
+    const chainRecovered = observeCommandOutcome({
+      learning, scope, worktree, taskKey: 'task-chain',
+      source: deterministicUuid('tool', 'chain-recover'),
+      command: 'python3 -m pytest tests/', succeeded: true, nowMs: 2000,
+    })
+    assert.equal(chainRecovered.enqueuedReflection, false)
+    assert.equal(classifyCommandSignal('python3 -m pytest tests/')?.toolTag, 'runner:pytest')
+    assert.equal(learning.listJobs(scope).length, 0)
+
+    const fakeCommands = ['python3 -V -m pytest', 'uv run --with pytest python -c pass',
+      'python3 -VV -m pytest', 'python3 -Icpass -m pytest', 'python3 --help-all -m pytest',
+      'true || npx --yes vitest run', 'python3 -c "pass" -m pytest']
+    for (const [index, command] of fakeCommands.entries()) {
+      assert.equal(classifyCommandSignal(command), undefined, command)
+      const taskKey = `task-real-${index}`
+      const failed = observeCommandOutcome({
+        learning, scope, worktree, taskKey,
+        source: deterministicUuid('tool', `real-fail-${index}`),
+        command: 'npx vitest run', succeeded: false, nowMs: 3000 + index * 10,
+      })
+      assert.equal(failed.enqueuedReflection, false)
+      assert.equal(
+        learning.findLatestFailedEpisode(scope, worktree, taskKey, 'test-run')?.attempted,
+        'runner:vitest',
+      )
+      const recovered = observeCommandOutcome({
+        learning, scope, worktree, taskKey,
+        source: deterministicUuid('tool', `real-ok-${index}`),
+        command, succeeded: true, nowMs: 3001 + index * 10,
+      })
+      assert.equal(recovered.enqueuedReflection, false)
+      assert.equal(
+        learning.findLatestFailedEpisode(scope, worktree, taskKey, 'test-run')?.attempted,
+        'runner:vitest',
+      )
+    }
+    assert.equal(learning.listJobs(scope).length, 0)
+  } finally {
+    raw.close()
+  }
+})
+
+test('only actual package install subcommands can recover a failed package install', () => {
+  const raw = new DatabaseSync(':memory:')
+  const shim = {
+    query: (sql) => { const s = raw.prepare(sql); return { get: (...p) => s.get(...p), all: (...p) => s.all(...p) } },
+    prepare: (sql) => { const s = raw.prepare(sql); return { get: (...p) => s.get(...p), all: (...p) => s.all(...p) } },
+    run: (sql, p = []) => raw.prepare(sql).run(...p),
+    exec: (sql) => raw.exec(sql),
+    transaction: (fn) => Object.assign(fn, { immediate: fn }),
+  }
+  try {
+    for (const sql of MIGRATIONS) shim.exec(sql)
+    const scope = '11111111-1111-4111-8111-111111111111'
+    const worktree = '/tmp/wt'
+    const learning = createLearningStore(shim)
+    const commands = [
+      'uv run pytest --collect-only',
+      'pnpm exec vitest list',
+      'uv run python -c pass',
+      'pnpm exec node script.js',
+      'pnpm test',
+      'uv pip list',
+      'uv pip freeze',
+      'pnpm install --help',
+      'pnpm install --version',
+      'pnpm install --dry-run',
+      'pnpm install --unknown-option',
+      'pnpm --filter lib build',
+      'npm install --help',
+    ]
+    for (const [index, command] of commands.entries()) {
+      assert.equal(classifyCommandSignal(command), undefined, command)
+      const taskKey = `task-pkg-${index}`
+      observeCommandOutcome({
+        learning, scope, worktree, taskKey,
+        source: deterministicUuid('tool', `pkg-fail-${index}`),
+        command: 'npm install', succeeded: false, nowMs: 1000 + index * 10,
+      })
+      const listed = observeCommandOutcome({
+        learning, scope, worktree, taskKey,
+        source: deterministicUuid('tool', `pkg-fake-${index}`),
+        command, succeeded: true, nowMs: 1001 + index * 10,
+      })
+      assert.equal(listed.enqueuedReflection, false, command)
+      assert.equal(
+        learning.findLatestFailedEpisode(scope, worktree, taskKey, 'pkg-install')?.attempted,
+        'manager:npm',
+        command,
+      )
+    }
+    assert.equal(learning.listJobs(scope).length, 0)
+    const chainTask = 'task-pkg-chain'
+    const chainFailed = observeCommandOutcome({
+      learning, scope, worktree, taskKey: chainTask,
+      source: deterministicUuid('tool', 'pkg-chain-fail'),
+      command: 'false && npm install', succeeded: false, nowMs: 1950,
+    })
+    assert.equal(chainFailed.enqueuedReflection, false)
+    assert.equal(classifyCommandSignal('false && npm install'), undefined)
+    assert.equal(learning.findLatestFailedEpisode(scope, worktree, chainTask, 'pkg-install'), undefined)
+    const chainRecovered = observeCommandOutcome({
+      learning, scope, worktree, taskKey: chainTask,
+      source: deterministicUuid('tool', 'pkg-chain-ok'),
+      command: 'pnpm install', succeeded: true, nowMs: 1951,
+    })
+    assert.equal(chainRecovered.enqueuedReflection, false)
+    assert.equal(learning.listJobs(scope).length, 0)
+    const taskKey = 'task-pkg-genuine'
+    observeCommandOutcome({
+      learning, scope, worktree, taskKey,
+      source: deterministicUuid('tool', 'pkg-genuine-fail'),
+      command: 'npm install', succeeded: false, nowMs: 2000,
+    })
+    const genuine = observeCommandOutcome({
+      learning, scope, worktree, taskKey,
+      source: deterministicUuid('tool', 'pkg-genuine-ok'),
+      command: 'pnpm install', succeeded: true, nowMs: 2001,
+    })
+    assert.equal(genuine.enqueuedReflection, true)
+
+    for (const [index, command] of ['pnpm --filter lib install', 'uv pip install pytest'].entries()) {
+      assert.equal(classifyCommandSignal(command)?.category, 'pkg-install', command)
+      const filteredTask = `task-pkg-filtered-${index}`
+      observeCommandOutcome({
+        learning, scope, worktree, taskKey: filteredTask,
+        source: deterministicUuid('tool', `filtered-fail-${index}`),
+        command: 'npm install', succeeded: false, nowMs: 2100 + index * 10,
+      })
+      const filtered = observeCommandOutcome({
+        learning, scope, worktree, taskKey: filteredTask,
+        source: deterministicUuid('tool', `filtered-ok-${index}`),
+        command, succeeded: true, nowMs: 2101 + index * 10,
+      })
+      assert.equal(filtered.enqueuedReflection, true, command)
+    }
   } finally {
     raw.close()
   }

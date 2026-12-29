@@ -11,9 +11,11 @@ import type {
   ProcedureRecord,
 } from '../storage/learning-store.js'
 import type { MetricsStore } from '../storage/metrics-store.js'
-import type { PrivateMemoryItem, PrivateMemoryStore } from '../storage/private-memory.js'
+import { MEMORY_KINDS, type PrivateMemoryItem, type PrivateMemoryStore } from '../storage/private-memory.js'
 import type { ProjectScopeSummary } from '../storage/project-relink.js'
-import { GLOBAL_SCOPE } from '../storage/scope.js'
+import type { AdmissionTraceBuffer } from '../retrieval/admission-trace.js'
+import { ABSTAIN_REASONS, DECISIONS, OUTCOMES, SURFACES, TRIGGERS, type AdmissionEventDraft, type AdmissionItemDraft } from '../storage/admission-types.js'
+import { GLOBAL_SCOPE, isValidScope } from '../storage/scope.js'
 import type {
   SkillCompanionRecord,
   SkillRecord,
@@ -36,8 +38,17 @@ export function resolveTargetScope(
   return undefined
 }
 
+export type AdmissionInput = { scopeKind: 'project'; limit?: number; onlyAbstained?: boolean }
+export type TraceReader = Pick<AdmissionTraceBuffer, 'listRecent'>
+export type AdmissionView = Pick<AdmissionEventDraft, 'triggerKind' | 'outcome' | 'abstainReason' | 'queryTermCount' |
+  'candidateCount' | 'selectedCount' | 'estimatedTokens' | 'budgetTokens' | 'latencyMs' | 'createdAt'> & {
+  pending: boolean
+  items: Array<Pick<AdmissionItemDraft, 'opaqueId' | 'surface' | 'decision' | 'score'> & { kind: string }>
+}
+
 export function createApprovalReaders(deps: {
-  privateStore: Pick<PrivateMemoryStore, 'list' | 'search'>
+  traceBuffer?: TraceReader
+  privateStore: Pick<PrivateMemoryStore, 'list' | 'search' | 'resolveByOpaqueIds' | 'changeStamp'>
   grants: Pick<GrantStore, 'listActive'>
   backup?: BackupStore
   continuity?: ContinuityStore
@@ -161,6 +172,61 @@ export function createApprovalReaders(deps: {
     }
   }
 
+  function readAdmission(project: string, input: AdmissionInput): ApprovalReadResult<{ events: AdmissionView[] }> {
+    const limit = input.limit ?? 10
+    if (!deps.isAuthorized() || !deps.traceBuffer || !isValidScope(project) || project === GLOBAL_SCOPE ||
+        input.scopeKind !== 'project' || !Number.isInteger(limit) || limit < 1 || limit > 50) {
+      return { ok: false, code: 'unavailable' }
+    }
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (!deps.isAuthorized()) break
+        const before = deps.privateStore.changeStamp?.()
+        const page = deps.traceBuffer.listRecent(project, { limit, onlyAbstained: input.onlyAbstained })
+        const events = admissionViews(project, page)
+        if (!deps.isAuthorized()) break
+        if (before === deps.privateStore.changeStamp?.()) return { ok: true, data: { events } }
+      }
+    } catch {
+      // A busy or closed database must not expose a partial page.
+    }
+    return { ok: false, code: 'unavailable' }
+  }
+
+  function admissionViews(project: string, page: ReturnType<TraceReader['listRecent']>): AdmissionView[] {
+    const kinds = new Map<string, string>()
+    for (const scope of [project, GLOBAL_SCOPE]) {
+      const ids = page.flatMap(event => event.items.filter(i => i.surface === 'memory' && i.sourceScope === scope &&
+        /^m_[0-9a-f]{10}$/.test(i.opaqueId)).map(i => i.opaqueId))
+      if (!ids.length) continue
+      for (const [id, item] of deps.privateStore.resolveByOpaqueIds(scope, ids)) {
+        if (MEMORY_KINDS.includes(item.kind)) kinds.set(scope + id, item.kind)
+      }
+    }
+    const events: AdmissionView[] = []
+    for (const row of page) {
+      const { outcome, triggerKind, abstainReason, queryTermCount, candidateCount, selectedCount,
+        estimatedTokens, budgetTokens, latencyMs, createdAt, pending } = row
+      if (row.scope !== project || !OUTCOMES.includes(outcome) || !TRIGGERS.includes(triggerKind) ||
+          (abstainReason !== null && !ABSTAIN_REASONS.includes(abstainReason)) ||
+          ![queryTermCount, candidateCount, selectedCount, estimatedTokens, budgetTokens, latencyMs, createdAt]
+            .every(n => Number.isSafeInteger(n) && n >= 0)) continue
+      const items: AdmissionView['items'] = []
+      for (const { surface, decision, sourceScope, opaqueId, score } of row.items) {
+        if (!SURFACES.includes(surface) || !DECISIONS.includes(decision) || typeof opaqueId !== 'string' ||
+            (score !== null && (!Number.isFinite(score) || score < 0 || score > 1))) continue
+        const memory = surface === 'memory'
+        if (sourceScope !== project && !(memory && sourceScope === GLOBAL_SCOPE)) continue
+        const kind = memory ? kinds.get(sourceScope + opaqueId) : surface
+        if (!kind || !(memory ? /^m_[0-9a-f]{10}$/ : /^a_[0-9a-f]{16}$/).test(opaqueId)) continue
+        items.push({ opaqueId, surface, decision, score, kind })
+      }
+      events.push({ outcome, triggerKind, abstainReason, queryTermCount, candidateCount, selectedCount,
+        estimatedTokens, budgetTokens, latencyMs, createdAt, pending, items })
+    }
+    return events
+  }
+
   function readStats(projectScope: string): ApprovalReadResult<DashboardStats> {
     if (!deps.isAuthorized() || !projectScope) {
       return { ok: false, code: 'unavailable' }
@@ -197,6 +263,7 @@ export function createApprovalReaders(deps: {
     readBootstrap,
     readLearning,
     readSkills,
+    readAdmission,
     readStats,
     readProjects,
   }

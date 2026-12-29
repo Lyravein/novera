@@ -167,7 +167,7 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
             identity = {key: info[key] for key in ('pid', 'hostname', 'urls')}
             subprocess.run(['/usr/bin/node', observer / 'live-purge.js'], cwd=project, env=env,
                            input=json.dumps(identity), text=True, check=True, timeout=45)
-            print('PASS: live local control forget, content purge, artifact purge and replay denial')
+            print('PASS: live owner admission, forget, content purge, artifact purge and replay denial')
             tui = subprocess.Popen(['opencode'], cwd=project, env=env, stdin=slave, stdout=slave, stderr=slave)
             api('get', '/api/plugin')
             wait(lambda: 'ready' in trace.read_text())
@@ -372,6 +372,16 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
             print('PASS: PTY stats dialog')
             pump(5)
 
+            output.clear()
+            os.write(fd, b'/novera why')
+            pump(.3)
+            os.write(fd, b'\r')
+            wait(lambda: 'No admission history' in screen())
+            output.clear()
+            os.write(fd, b'\r')
+            print('PASS: PTY private admission history is empty after purge')
+            pump(5)
+
             # PTY help picker flow -> filter and invoke doctor
             output.clear()
             os.write(fd, b'/novera help')
@@ -390,7 +400,7 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
             os.write(fd, b'/novera panel')
             pump(.3)
             os.write(fd, b'\r')
-            wait(lambda: 'Checkpoints:' in screen() and 'Graphify:' in screen())
+            wait(lambda: 'Checkpoints:' in screen() and 'Graphify:' in screen() and 'Admission:' in screen())
             output.clear()
             os.write(fd, b'\x1b')
             pump(.5)

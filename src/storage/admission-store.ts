@@ -50,6 +50,11 @@ export function purgeFactDecisions(db: SqliteDb, scope: string, fact: string): n
   return removed
 }
 
+// A matching task key may only exist in a different window's pending queue.
+export function invalidatePendingNotices(db: SqliteDb, scope: string) {
+  if (available(db)) advance(db, scope, 'notices')
+}
+
 export function purgeAuxiliaryDecision(db: SqliteDb, scope: string, surface: AdmissionSurface, id: string) {
   if (!available(db)) return
   advance(db, scope, 'sources')
@@ -132,13 +137,23 @@ export function createAdmissionTraceStore(db: SqliteDb) {
     return [...page.values()]
   }
 
+  // A committed duplicate may be outside the requested page or have a different outcome.
+  function committedIds(scope: string, ids: string[]) {
+    if (!ids.length || !projectId(scope)) return []
+    const placeholders = ids.map(() => '?').join(',')
+    return db.query<{ id: string }>(
+      'SELECT id FROM admission_events WHERE scope=? AND id IN (' + placeholders + ')',
+    ).all(scope, ...ids).map(row => row.id)
+  }
+
   function pruneRetention(scope: string, nowMs = Date.now()) {
     return db.run(`DELETE FROM admission_events WHERE scope=? AND (created_at < ? OR id IN
       (SELECT id FROM admission_events WHERE scope=? ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET 5000))`,
     [scope, nowMs - 14 * DAY, scope]).changes
   }
 
-  return { recordBatch, listRecent, pruneRetention, generation, sessionGeneration,
+  return { recordBatch, listRecent, committedIds, pruneRetention, generation, sessionGeneration,
+    noticeGeneration: (scope: string) => barrier(scope, 'notices'),
     locationGeneration: (scope: string) => barrier(scope, 'move'),
     purgeByFact: (scope: string, fact: string) => purgeFactDecisions(db, scope, fact) }
 }

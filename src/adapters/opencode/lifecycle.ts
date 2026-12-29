@@ -76,6 +76,7 @@ export async function attachLifecycleHooks(deps: {
   const retriever = createContextRetriever(deps)
   const turns = createTurnRetriever(deps, retriever.retrieveForChat, deps.onAdmission)
   const scopedMem = memory(scope.id)
+  if (learning) scopedMem.setPauseGuard?.(() => learning.getSettings(scope.id).paused === true)
   const activeExecutions = new Set<string>()
   const sessionTrack = new Map<string, SessionTrackEntry>()
   const stagedCompactions = new Map<string, SanitizedCheckpointDraft>()
@@ -140,6 +141,7 @@ export async function attachLifecycleHooks(deps: {
     }
     if (dir) return realpathSync(dir) === scope.directory
     return forPurge && (sessionTrack.has(sessionID) || stagedCompactions.has(sessionID) ||
+      retriever.hasPendingSession(scope.id, sessionID) ||
       Boolean(deps.sessionPurge?.hasArtifacts(scope.id, scope.directory, sessionID)))
   }
 
@@ -163,6 +165,8 @@ export async function attachLifecycleHooks(deps: {
     taskKey: string,
     sessionID: string,
   ): Promise<void> {
+    const isPaused = () => learning?.getSettings(scope.id).paused === true
+    if (isPaused()) return
     const facts = extractVerifiedProjectFacts(command)
     const factNames = Object.keys(facts)
     if (factNames.length === 0) return
@@ -179,8 +183,12 @@ export async function attachLifecycleHooks(deps: {
       task,
       revision,
       facts,
-    })
-    commit?.()
+    }, isPaused)
+    if (isPaused()) {
+      scopedMem.cancel?.(source)
+      return
+    }
+    commit?.(isPaused)
   }
 
   const promptReg = await ctx.session.hook('prompt', async (event) => {

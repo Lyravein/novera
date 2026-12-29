@@ -40,6 +40,8 @@ One-line responsibility index for modules under `src/`:
 - `src/skills/validator.ts`: Skill ID/format/safety validation, secret filtering, and manual/learned duplicate detection.
 - `src/skills/publisher.ts`: Owner-only `skills/staging/` and `skills/learned/` atomic `SKILL.md` writer and startup reconciler.
 - `src/skills/companions.ts`: Manual-skill SHA-256 fingerprint reconciliation (`needs_revalidation`/`suspended`) and companion context selection.
+- `src/storage/manual-decisions.ts`: Protect explicit runner and manager choices against conflicting automatic observations.
+- `src/learning/command-segments.ts`: Tokenize bounded shell commands and exclude ambiguous chains and heredoc bodies.
 - `src/learning/capture.ts`: Deterministic closed-enum project-fact extraction from shell/tool commands without retaining raw inputs.
 - `src/learning/episodes.ts`: Normalized command outcome observation, failure-to-recovery episode capture, and failing-procedure demotion.
 - `src/learning/reflection.ts`: Single-concurrency reflection worker with lease validation, generation checks, and deterministic offline fallback.
@@ -78,6 +80,7 @@ One-line responsibility index for modules under `src/`:
 - `src/ui/continuity.ts`: TUI dialog flows for `/novera handoff`, `resume`, and `import` over local IPC.
 - `src/ui/learning.ts`: TUI dialog flows for `/novera settings`, `reflect`, and `learn` over local IPC.
 - `src/ui/skills.ts`: TUI dialog flows for `/novera skills` evolution modes, promotions, rollbacks, disables, and companion revalidation.
+- `src/ui/admission.ts`: Private owner-only admission summary and `/novera why` history with sanitized labels.
 - `src/ui/stats.ts`: TUI dialog flows for `/novera stats` trends and `/novera report` sanitized diagnostic summaries.
 - `src/gui.tsx`: OpenCode Desktop GUI entrypoint (`./gui-experimental`) registering Command Palette, `/novera`, side `Panel`, `SettingsPage`, and `ComposerPill`.
 - `src/gui/ipc.ts`: Effect Schema Electron IPC contract (`novera.control`) between Desktop renderer windows and main process.
@@ -87,3 +90,11 @@ One-line responsibility index for modules under `src/`:
 - `src/gui/actions.ts`: Desktop GUI health, memory/grants flows, and `/novera` command dispatcher.
 - `src/gui/panel.tsx`: SolidJS Desktop side panel showing project overview metrics and searchable project memories.
 - `src/gui/settings.tsx`: Native OpenCode Desktop `SettingsPage` for learning inference mode, pause, local-only disclosure, skill mode, and maintenance actions.
+
+## Alpha 2 evaluation
+
+- `tests/evaluation/corpus.mjs` seeds deterministic Harbor and Ridge memories and builds the static guide from the frozen labels.
+- `tests/evaluation/offline.mjs` measures retrieval, placement, invalidation and attempted writes on an isolated Bun SQLite database.
+- `tests/evaluation/live-abd-benchmark.mjs` rotates scenario arms, scores paired outcomes and keeps replay separate from the live verdict.
+- `tests/evaluation/opencode-runner.mjs` checks the pinned host and creates disposable snapshots for the authorized model.
+- `tests/evaluation/live-plugin.mjs` restricts the evaluation host to synthetic reads and records counts without saving transcripts.

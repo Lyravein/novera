@@ -110,7 +110,8 @@ test('NOVERA_COMMANDS catalog covers help, panel, health, and all private comman
   assert.equal(isKnownCommand('recall'), false)
   assert.equal(isPrivateCommand('help'), false)
   assert.equal(isPrivateCommand('panel'), false)
-  assert.equal(PRIVATE_COMMANDS.size, 19)
+  assert.equal(isPrivateCommand('why'), true)
+  assert.equal(PRIVATE_COMMANDS.size, 20)
   for (const cmd of PRIVATE_COMMANDS) {
     assert.equal(isKnownCommand(cmd), true)
   }
@@ -434,4 +435,27 @@ test('GUI desktop command handlers read backups, skills, bootstrap.step, and lea
   await flush()
   assert.equal(selects.at(-1).title, 'Relink from previous project scope')
   assert.ok(selects.at(-1).options[0].title.includes('[moved] /tmp/old-proj'))
+})
+
+test('desktop why stays on private project IPC and ignores replies from a previous session', async () => {
+  for (const switched of [false, true]) {
+    const commands = new Map(), requests = [], alerts = []
+    let active = { id: 'one', location: { directory: '/synthetic' }, server: { id: 'local' } }
+    const ctx = {
+      signal: new AbortController().signal,
+      sessions: { current: () => active },
+      add(kind, item) { if (kind.id === 'command') commands.set(item.id, item) },
+      dialogs: { select: async () => undefined, alert: async data => alerts.push(data.description) },
+      main: () => ({ probe: async () => ({ available: true }), request: async input => {
+        requests.push(input.op)
+        if (switched) active = { ...active, id: 'two' }
+        return { ok: true, dataJson: JSON.stringify({ events: [] }) }
+      } }),
+    }
+    loadGuiBundle({}).setup(ctx)
+    commands.get('novera').run('why')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(requests, ['read.admission'])
+    assert.deepEqual(alerts, switched ? [] : ['No admission history'])
+  }
 })

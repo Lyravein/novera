@@ -11,7 +11,7 @@ import type { PrivateMemoryItem, PrivateMemoryStore } from '../storage/private-m
 import type { ProjectScopeSummary, RelinkResult } from '../storage/project-relink.js'
 import type { PurgeDeps } from '../storage/purge.js'
 import type { SkillCompanionRecord, SkillRecord, SkillSettings, SkillStore, SkillVersionRecord } from '../storage/skill-store.js'
-import { createApprovalReaders, resolveTargetScope } from './approval-reads.js'
+import { type AdmissionInput, type TraceReader, createApprovalReaders, resolveTargetScope } from './approval-reads.js'
 import {
   commitContinuityAction,
   isContinuityAction,
@@ -101,7 +101,7 @@ export type ApprovalService = ReturnType<typeof createApprovalService>
 export function createApprovalService(deps: {
   privateStore: Pick<
     PrivateMemoryStore,
-    'scopeRevision' | 'list' | 'search' | 'getByFact' | 'remember' | 'edit' | 'forget' | 'runImmediate'
+    'changeStamp' | 'resolveByOpaqueIds' | 'scopeRevision' | 'list' | 'search' | 'getByFact' | 'remember' | 'edit' | 'forget' | 'runImmediate'
   >
   grants: Pick<GrantStore, 'policyRevision' | 'listActive' | 'get' | 'create' | 'revoke'>
   backup?: BackupStore
@@ -109,6 +109,7 @@ export function createApprovalService(deps: {
   learning?: LearningStore
   skills?: SkillStore
   metrics?: MetricsStore
+  traceBuffer?: TraceReader
   skillsRootDir?: () => string
   skillsRoot?: string
   dataDir?: string
@@ -148,6 +149,7 @@ export function createApprovalService(deps: {
       learning: deps.learning,
       skills: deps.skills,
       metrics: deps.metrics,
+      traceBuffer: deps.traceBuffer,
       getInstalledManualSkills: deps.getInstalledManualSkills,
       listProjects: deps.listProjects,
       worktree: deps.worktree,
@@ -482,6 +484,7 @@ export function createApprovalService(deps: {
     readLearning: (v: TrustedViewer, ps: string) => readersFor(v).readLearning(ps),
     readSkills: (v: TrustedViewer, ps: string, input: { includeDisabled?: boolean }) =>
       readersFor(v).readSkills(ps, input),
+    readAdmission: (v: TrustedViewer, ps: string, input: AdmissionInput) => readersFor(v).readAdmission(ps, input),
     readStats: (v: TrustedViewer, ps: string) => readersFor(v).readStats(ps),
     readProjects: (v: TrustedViewer, ps: string) => readersFor(v).readProjects(ps),
     isAuthorized,

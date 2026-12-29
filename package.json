@@ -42,6 +42,7 @@
     "build": "tsc && tsc -p tsconfig.gui.json && vite build",
     "check:boundaries": "node scripts/check-boundaries.mjs",
     "prepack": "npm run build",
+    "eval:bun": "npm run build && bun test ./tests/evaluation/eval-v0.bun.mjs",
     "eval": "npm run build && node --test tests/evaluation/*.test.js",
     "test": "npm run build && node --test tests/health/*.test.js tests/evaluation/*.test.js && python3 tests/health/run.py && python3 tests/integration/live-stage1.py && python3 tests/integration/live-stage2.py && python3 tests/integration/live-stage3.py && python3 tests/integration/live-stage4.py && python3 tests/integration/live-stage5.py",
     "test:live": "npm run build && python3 tests/integration/live-stage1.py && python3 tests/integration/live-stage2.py && python3 tests/integration/live-stage3.py && python3 tests/integration/live-stage4.py && python3 tests/integration/live-stage5.py"

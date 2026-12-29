@@ -15,6 +15,7 @@ export function sanitizeReferenceLine(text: string): string {
 
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'with', 'this', 'that', 'what', 'which', 'should', 'use', 'run',
+  'is', 'it', 'in', 'then', 'give', 'its', 'do', 'if', 'by',
   'how', 'from', 'into', 'have', 'your', 'yang', 'dan', 'untuk', 'dengan', 'dari',
   'ini', 'itu', 'apa', 'mana', 'pakai', 'bisa', 'bagaimana', 'sini', 'please',
 ])
@@ -118,9 +119,8 @@ export function buildSearchTerms(text: string): string[] {
   }
 
   for (const token of coreTokens) {
-    const aliases = ALIAS_MAP[token]
-    if (!aliases) continue
-    for (const alias of aliases) {
+    if (!Object.hasOwn(ALIAS_MAP, token)) continue
+    for (const alias of ALIAS_MAP[token]) {
       add(alias)
       if (out.length >= 12) break
     }

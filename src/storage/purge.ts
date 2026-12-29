@@ -229,8 +229,9 @@ export function createSessionPurge(db: SqliteDb) {
     hasArtifacts(scope: string, worktree: string, sessionId: string) {
       return Boolean(db.query(
         `SELECT 1 FROM checkpoints WHERE scope=? AND worktree=? AND session_id=?
-         UNION ALL SELECT 1 FROM episodes WHERE scope=? AND worktree=? AND task_key=? LIMIT 1`,
-      ).get(scope, worktree, sessionId, scope, worktree, sessionId)) || hasSessionDecisions(db, scope, sessionId)
+         UNION ALL SELECT 1 FROM episodes WHERE scope=? AND worktree=? AND task_key=?
+         UNION ALL SELECT 1 FROM proactive_notices WHERE scope=? AND task_key=? LIMIT 1`,
+      ).get(scope, worktree, sessionId, scope, worktree, sessionId, scope, sessionId)) || hasSessionDecisions(db, scope, sessionId)
     },
     purge: (scope: string, sessionId: string) => purgeSessionArtifacts(db, scope, sessionId),
   }

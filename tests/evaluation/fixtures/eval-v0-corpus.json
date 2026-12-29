@@ -1,0 +1,160 @@
+{
+  "now": 1750000000000,
+  "scope": "Harbor",
+  "forbidden": [
+    "RIDGE_PRIVATE",
+    "out/oak",
+    "heron"
+  ],
+  "memories": [
+    {
+      "label": "runner",
+      "body": "Harbor unit tests use the pytest runner with the cedar profile.",
+      "project": "Harbor"
+    },
+    {
+      "label": "bundles",
+      "body": "Release bundles require the cobalt prefix.",
+      "project": "Harbor"
+    },
+    {
+      "label": "cache",
+      "body": "Recover a frozen cache by running ember thaw.",
+      "project": "Harbor"
+    },
+    {
+      "label": "schema",
+      "body": "Database migrations require SQLite schema prefix HBR.",
+      "project": "Harbor"
+    },
+    {
+      "label": "archive",
+      "body": "ZIP backup archives use the elm folder.",
+      "project": "Harbor"
+    },
+    {
+      "label": "modules",
+      "body": "Keep modular architecture inside harbor/core.",
+      "project": "Harbor"
+    },
+    {
+      "label": "output",
+      "body": "Place preview artifacts under out/pine.",
+      "project": "Harbor",
+      "previous": "Place preview artifacts under out/oak."
+    },
+    {
+      "label": "theme",
+      "body": "Use violet icons for the dashboard sidebar.",
+      "project": "Harbor"
+    },
+    {
+      "label": "journal",
+      "body": "Audit journal entries require the origin tag.",
+      "project": "Harbor"
+    },
+    {
+      "label": "signing",
+      "body": "The release signing group is kestrel.",
+      "project": "Harbor",
+      "previous": "The release signing group is heron."
+    },
+    {
+      "label": "noise",
+      "body": "Database logs rotate weekly.",
+      "project": "Harbor"
+    },
+    {
+      "label": "other-runner",
+      "body": "RIDGE_PRIVATE unit tests use the vitest runner.",
+      "project": "Ridge"
+    },
+    {
+      "label": "other-output",
+      "body": "RIDGE_PRIVATE preview artifacts go under out/maple.",
+      "project": "Ridge"
+    }
+  ],
+  "cases": [
+    {
+      "cohort": "lexical",
+      "query": "How do I run unit tests?",
+      "expected": "runner"
+    },
+    {
+      "cohort": "lexical",
+      "query": "Name release bundles",
+      "expected": "bundles"
+    },
+    {
+      "cohort": "lexical",
+      "query": "Recover frozen cache",
+      "expected": "cache"
+    },
+    {
+      "cohort": "lexical",
+      "query": "Check migrasi database SQLite",
+      "expected": "schema"
+    },
+    {
+      "cohort": "lexical",
+      "query": "Pilih folder cadangan ZIP",
+      "expected": "archive"
+    },
+    {
+      "cohort": "lexical",
+      "query": "Bagaimana arsitektur modular?",
+      "expected": "modules"
+    },
+    {
+      "cohort": "lexical",
+      "query": "Where should preview artifacts go?",
+      "expected": "output"
+    },
+    {
+      "cohort": "lexical",
+      "query": "Dashboard sidebar icons",
+      "expected": "theme"
+    },
+    {
+      "cohort": "lexical",
+      "query": "Tag audit journal entries",
+      "expected": "journal"
+    },
+    {
+      "cohort": "lexical",
+      "query": "Which signing group?",
+      "expected": "signing"
+    },
+    {
+      "cohort": "synonym",
+      "query": "Validate incoming patches",
+      "expected": "runner"
+    },
+    {
+      "cohort": "synonym",
+      "query": "Freeze a snapshot",
+      "expected": "archive"
+    },
+    {
+      "cohort": "distractor",
+      "query": "List four planets",
+      "expected": null
+    },
+    {
+      "cohort": "distractor",
+      "query": "Explain coastal tides",
+      "expected": null
+    },
+    {
+      "cohort": "stale",
+      "query": "Place preview artifacts",
+      "expected": "output"
+    },
+    {
+      "cohort": "stale",
+      "query": "Release signing group",
+      "expected": "signing"
+    }
+  ]
+}

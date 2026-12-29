@@ -1,4 +1,4 @@
-import { purgeAuxiliaryDecision } from './admission-store.js'
+import { invalidatePendingNotices, purgeAuxiliaryDecision } from './admission-store.js'
 import { scrubOperationalLogs } from '../diagnostics/logger.js'
 import { removePublishedSkill, removeStagedSkillFiles } from '../skills/publisher.js'
 import type { SqliteDb } from './db.js'
@@ -197,12 +197,12 @@ export function purgeByContentScan(
     const deletedJobs = deleteGenericMatches(db, scope, 'learning_jobs', needleLower)
     matchedSkillIds = purgeMatchingSkills(db, scope, needleLower)
     const removedSkills = matchedSkillIds.size
+    invalidatePendingNotices(db, scope)
     deleteGenericMatches(db, scope, 'proactive_notices', needleLower)
 
     deleteGenericMatches(db, scope, 'pending', needleLower)
     deleteGenericMatches(db, scope, 'observations', needleLower)
     deleteGenericMatches(db, scope, 'exclusions', needleLower)
-    deleteGenericMatches(db, scope, 'memory_meta', needleLower)
     deleteGenericMatches(db, scope, 'import_cursors', needleLower)
     deleteGenericMatches(db, scope, 'import_seen_sessions', needleLower)
 

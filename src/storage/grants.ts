@@ -68,9 +68,25 @@ function toGrant(row: GrantRow): DisclosureGrant {
 
 export type GrantStore = ReturnType<typeof createGrantStore>
 
+type DisclosureQuery = {
+  scope: string
+  purpose: DisclosurePurpose
+  destination: string
+  dataClass: DataClass
+  historical?: boolean
+  isApprovedLocal?: boolean
+  nowMs?: number
+}
+
 export function createGrantStore(db: Database) {
   function assertScope(scope: string) {
     if (!isValidScope(scope)) throw new Error('Invalid scope')
+  }
+
+  function changeStamp(): string {
+    const changes = db.query<{ n: number }, []>('SELECT total_changes() AS n').get()?.n ?? -1
+    const version = db.query<{ data_version: number }, []>('SELECT data_version FROM pragma_data_version').get()?.data_version ?? -1
+    return `${changes}:${version}`
   }
 
   function policyRevision(scope: string): number {
@@ -147,15 +163,7 @@ export function createGrantStore(db: Database) {
     return false
   }
 
-  function canDisclose(query: {
-    scope: string
-    purpose: DisclosurePurpose
-    destination: string
-    dataClass: DataClass
-    historical?: boolean
-    isApprovedLocal?: boolean
-    nowMs?: number
-  }): boolean {
+  function canDisclose(query: DisclosureQuery): boolean {
     if (!isValidScope(query.scope)) return false
     if (query.purpose === 'chat' && query.isApprovedLocal === true) return true
     const nowMs = query.nowMs ?? Date.now()
@@ -172,5 +180,27 @@ export function createGrantStore(db: Database) {
     })
   }
 
-  return { policyRevision, bumpPolicyRevision, listActive, get, create, revoke, canDisclose }
+  // Latest expiry among grants that currently satisfy the same query as canDisclose.
+  // null means no expiry, undefined means no matching grant.
+  function disclosureDeadline(query: DisclosureQuery): number | null | undefined {
+    if (!isValidScope(query.scope)) return undefined
+    if (query.purpose === 'chat' && query.isApprovedLocal === true) return null
+    const nowMs = query.nowMs ?? Date.now()
+    const rows = db.query<GrantRow, [string, string, string, number]>(
+      `SELECT id, scope, purpose, destination, data_classes, historical, created_at, expires_at, revoked_at
+       FROM disclosure_grants
+       WHERE scope=? AND purpose=? AND destination=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`,
+    ).all(query.scope, query.purpose, query.destination, nowMs)
+    let deadline: number | undefined
+    for (const row of rows) {
+      const grant = toGrant(row)
+      if (!grant.dataClasses.includes(query.dataClass)) continue
+      if (query.historical === true && !grant.historical) continue
+      if (grant.expiresAt === null) return null
+      deadline = deadline === undefined ? grant.expiresAt : Math.max(deadline, grant.expiresAt)
+    }
+    return deadline
+  }
+
+  return { policyRevision, bumpPolicyRevision, listActive, get, create, revoke, canDisclose, disclosureDeadline, changeStamp }
 }

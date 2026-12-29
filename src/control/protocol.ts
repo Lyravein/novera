@@ -286,6 +286,15 @@ export const ControlRequest = z.discriminatedUnion('op', [
   }),
   z.strictObject({
     ...baseEnvelope,
+    op: z.literal('read.admission'),
+    payload: z.strictObject({
+      scopeKind: z.literal('project'),
+      limit: z.number().int().min(1).max(50).default(10),
+      onlyAbstained: z.boolean().optional(),
+    }),
+  }),
+  z.strictObject({
+    ...baseEnvelope,
     op: z.literal('read.stats'),
     payload: z.strictObject({
       scopeKind: z.literal('project'),

@@ -122,3 +122,10 @@ test('baseline vs Novera multilingual retrieval and irrelevant-injection evaluat
   assert.equal(noveraHits, 4)
   assert.equal(noveraIrrelevant, 0)
 })
+
+test('long requests retain their objective without matching the auxiliary verb is', () => {
+  const terms = buildSearchTerms('Read tasks.txt, then read the file it names in a separate call. Give the required audit journal tag.')
+  assert.ok(terms.includes('journal') && terms.includes('audit'))
+  assert.ok(!buildSearchTerms('Which prefix is required for release bundles?').includes('is'))
+  assert.ok(terms.length <= 12)
+})

@@ -258,6 +258,7 @@ export default Plugin.define({
               })
             : undefined
           const approvals = createServerApprovals(storage, {
+            traceBuffer,
             onScopeMutated: lifecycle?.invalidateScope,
             dataDir,
             getInstalledManualSkills: skillAdapter?.getInstalledManualSkills,

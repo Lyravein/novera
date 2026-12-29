@@ -144,6 +144,11 @@ export async function startLocalControlServer(deps: {
       }
       return
     }
+    if (req.op === 'read.admission') {
+      const res = deps.approvals.readAdmission(viewer, deps.projectScope, req.payload)
+      send(socket, res.ok ? { id: req.id, ok: true, data: res.data } : { id: req.id, ok: false, code: res.code })
+      return
+    }
     if (req.op === 'read.stats') {
       const res = deps.approvals.readStats(viewer, deps.projectScope)
       send(socket, res.ok ? { id: req.id, ok: true, data: res.data } : { id: req.id, ok: false, code: res.code })
