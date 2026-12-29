@@ -13,8 +13,10 @@ export function seedCorpus({ db, privateStore }, projectScope) {
       const fact = 'fixture:' + m.label
       if (m.previous) db.run('INSERT INTO memories(scope,fact,revision,body,active) VALUES(?,?,1,?,0)', [scope, fact, m.previous])
       db.run('INSERT INTO memories(scope,fact,revision,body,active) VALUES(?,?,?,?,1)', [scope, fact, m.previous ? 2 : 1, m.body])
-      db.run("INSERT INTO memory_meta(scope,fact,kind,origin,created_at,updated_at) VALUES(?,?,'decision','explicit-user',?,?)",
+      db.run("INSERT INTO memory_meta(scope,fact,kind,epistemic_class,created_at,updated_at) VALUES(?,?,'decision','user_asserted',?,?)",
         [scope, fact, now, now])
+      db.run(`INSERT INTO memory_claims(scope,fact,status,epistemic_class,user_override,recorded_at)
+        VALUES(?,?,'active','user_asserted',0,?)`, [scope, fact, now])
     }
   })
   return new Map(corpus.memories.filter(m => m.project === corpus.scope).map(m =>

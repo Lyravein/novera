@@ -63,7 +63,11 @@ export function evaluateMemoryCandidates(
       ? 1 / (1 + (entry.rankIndex ?? idx) * 0.35)
       : max > 0 ? Math.max(0, entry.bm25Score) / max : 0
     const scopeBase = entry.scopeKind === 'project' ? 1.0 : 0.75
-    const scopeOriginScore = Math.min(1.0, scopeBase + (entry.item.origin === 'explicit-user' ? 0.1 : 0))
+    const preferred = (entry.item.epistemicClass ?? '') === 'user_asserted' ||
+      ((entry.item.status ?? 'active') === 'active' &&
+        (entry.item.status !== undefined || entry.item.epistemicClass !== undefined) &&
+        entry.item.origin === 'explicit-user')
+    const scopeOriginScore = Math.min(1.0, scopeBase + (preferred ? 0.1 : 0))
     const kScore = kindWeight(entry.item.kind)
     const ageDays = entry.item.updatedAt > 0 ? Math.max(0, (nowMs - entry.item.updatedAt) / DAY_MS) : 30
     const recencyScore = entry.item.updatedAt > 0 ? Math.max(0.2, 1 - ageDays / 180) : 0.6

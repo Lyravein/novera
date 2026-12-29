@@ -154,13 +154,39 @@ export function relinkProjectScope(
       const newMemId = Number(inserted.lastInsertRowid)
       migratedMemories++
 
-      const meta = db.query<{ kind: string; origin: string; created_at: number; updated_at: number }, [string, string]>(
-        'SELECT kind, origin, created_at, updated_at FROM memory_meta WHERE scope=? AND fact=?',
+      const meta = db.query<{ kind: string; epistemic_class: string; created_at: number; updated_at: number }, [string, string]>(
+        'SELECT kind, epistemic_class, created_at, updated_at FROM memory_meta WHERE scope=? AND fact=?',
       ).get(fromScopeId, mem.fact)
       if (meta) {
         db.run(
-          'INSERT OR IGNORE INTO memory_meta(scope, fact, kind, origin, created_at, updated_at) VALUES(?,?,?,?,?,?)',
-          [toScopeId, mem.fact, meta.kind, meta.origin, meta.created_at, meta.updated_at],
+          'INSERT OR IGNORE INTO memory_meta(scope, fact, kind, epistemic_class, created_at, updated_at) VALUES(?,?,?,?,?,?)',
+          [toScopeId, mem.fact, meta.kind, meta.epistemic_class, meta.created_at, meta.updated_at],
+        )
+      }
+      const claim = db.query<{
+        status: string
+        epistemic_class: string
+        typed_key: string | null
+        supersedes_id: string | null
+        user_override: number
+        fingerprint: string | null
+        recorded_at: number
+        valid_until: number | null
+        last_verified_at: number | null
+      }, [string, string]>(
+        `SELECT status, epistemic_class, typed_key, supersedes_id, user_override, fingerprint,
+                recorded_at, valid_until, last_verified_at FROM memory_claims WHERE scope=? AND fact=?`,
+      ).get(fromScopeId, mem.fact)
+      if (claim) {
+        db.run(
+          `INSERT OR IGNORE INTO memory_claims(
+             scope, fact, status, epistemic_class, typed_key, supersedes_id, user_override,
+             fingerprint, recorded_at, valid_until, last_verified_at
+           ) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+          [
+            toScopeId, mem.fact, claim.status, claim.epistemic_class, claim.typed_key, claim.supersedes_id,
+            claim.user_override, claim.fingerprint, claim.recorded_at, claim.valid_until, claim.last_verified_at,
+          ],
         )
       }
       const evRows = db.query<{ source: string }, [string, number]>(
@@ -380,21 +406,24 @@ export function relinkProjectScope(
         resumed: number
         created_at: number
         updated_at: number
+        topic_terms: string
+        expires_at: number | null
+        card_kind: string
       }, [string]>(
-        "SELECT * FROM checkpoints WHERE scope=? AND status != 'completed'",
+        "SELECT *, topic_terms, expires_at, card_kind FROM checkpoints WHERE scope=? AND status != 'completed'",
       ).all(fromScopeId)
       for (const cp of cps) {
         const res = db.run(
           `INSERT OR IGNORE INTO checkpoints(
             id, scope, worktree, session_id, revision, status, goal, current_state,
             completed_work, decisions, blockers, open_tasks, next_steps, memory_refs,
-            model_id, resumed, created_at, updated_at
-          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+            model_id, resumed, created_at, updated_at, topic_terms, expires_at, card_kind
+          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
           [
             randomUUID(), toScopeId, toWorktree, cp.session_id, cp.revision, cp.status,
             cp.goal, cp.current_state, cp.completed_work, cp.decisions, cp.blockers,
             cp.open_tasks, cp.next_steps, cp.memory_refs, cp.model_id, cp.resumed,
-            cp.created_at, cp.updated_at,
+            cp.created_at, cp.updated_at, cp.topic_terms, cp.expires_at, cp.card_kind,
           ],
         )
         if (res.changes > 0) migratedCheckpoints++
@@ -402,9 +431,10 @@ export function relinkProjectScope(
 
       purgeScopeDecisions(wrapBunDatabase(db), fromScopeId, true)
       for (const table of [
-        'retrieval_metrics', 'memories', 'memory_meta', 'observations', 'pending', 'exclusions',
+        'retrieval_metrics', 'memories', 'memory_meta', 'memory_claims', 'observations', 'pending', 'exclusions',
         'procedures', 'skills', 'skill_companions', 'episodes', 'checkpoints',
         'learning_jobs', 'proactive_notices', 'learning_settings', 'skill_settings',
+        'disclosure_grants', 'policy_revisions', 'import_cursors', 'import_seen_sessions',
         'generations',
       ]) {
         db.run(`DELETE FROM ${table} WHERE scope=?`, [fromScopeId])

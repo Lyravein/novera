@@ -27,6 +27,9 @@ import {
   V8_SCHEMA_OBJECTS,
   V9_SCHEMA_OBJECTS,
   V10_SCHEMA_OBJECTS,
+  V11_SCHEMA_OBJECTS,
+  V11_COLUMN_CHECKS,
+  V11_FROZEN_DDL,
   ADMISSION_SCHEMA_V10,
 } from './schema.js'
 import { wrapBunDatabase, type SqliteDb } from './db.js'
@@ -91,6 +94,17 @@ function hasColumns(db: DbLike, table: string, required: readonly string[]): boo
     const rows = statement.all() as Array<{ name?: unknown }>
     const cols = new Set(rows.map((r) => String(r.name ?? '')))
     return required.every((col) => cols.has(col))
+  } finally {
+    statement.finalize?.()
+  }
+}
+
+function hasNoColumns(db: DbLike, table: string, forbidden: readonly string[]): boolean {
+  const statement = queryStmt(db, `PRAGMA table_info(${table})`)
+  try {
+    const rows = statement.all() as Array<{ name?: unknown }>
+    const cols = new Set(rows.map((r) => String(r.name ?? '')))
+    return forbidden.every((col) => !cols.has(col))
   } finally {
     statement.finalize?.()
   }
@@ -178,11 +192,35 @@ export function checkSchema(db: DbLike): Finding {
   if (version === 9 && !checkObjects(db, V9_SCHEMA_OBJECTS)) return 'invalid schema'
 
   if (version === 10 && !checkAdmissionSchema(db)) return 'invalid schema'
+  if (version >= 11) {
+    if (!checkObjects(db, V11_SCHEMA_OBJECTS)) return 'invalid schema'
+    if (!checkAdmissionSchema(db)) return 'invalid schema'
+  }
   if (version >= 2) {
     if (!hasColumns(db, 'memories', ['id', 'scope', 'fact', 'revision', 'body', 'active'])) return 'invalid schema'
     if (!hasCheckClauses(db, 'memories', ['check(active in (0,1))'])) return 'invalid schema'
   }
-  if (version >= 3) {
+  if (version >= 11) {
+    for (const [table, spec] of Object.entries(V11_COLUMN_CHECKS)) {
+      if (!hasColumns(db, table, spec.required)) return 'invalid schema'
+      if ('forbidden' in spec && spec.forbidden && !hasNoColumns(db, table, spec.forbidden)) return 'invalid schema'
+      if (!hasCheckClauses(db, table, spec.checks)) return 'invalid schema'
+    }
+    if (!isStrictTable(db, 'memory_claims')) return 'invalid schema'
+    if (!hasPrimaryKey(db, 'memory_claims', ['scope', 'fact'])) return 'invalid schema'
+    for (const [table, ddl] of Object.entries(V11_FROZEN_DDL)) {
+      const statement = queryStmt(db, "SELECT sql FROM sqlite_schema WHERE type='table' AND name=?")
+      try {
+        const row = statement.get(table) as { sql?: string } | null | undefined
+        if (typeof row?.sql !== 'string') return 'invalid schema'
+        const actual = normalizeSql(row.sql).replace(/create table "([a-z_]+)"/, 'create table $1')
+        if (actual !== normalizeSql(ddl)) return 'invalid schema'
+      } finally {
+        statement.finalize?.()
+      }
+    }
+  }
+  if (version >= 3 && version < 11) {
     if (!hasColumns(db, 'memory_meta', ['scope', 'fact', 'kind', 'origin', 'created_at', 'updated_at'])) return 'invalid schema'
     if (!hasCheckClauses(db, 'memory_meta', [
       "check(kind in ('fact','preference','decision','procedure','note'))",

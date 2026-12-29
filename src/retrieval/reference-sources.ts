@@ -67,8 +67,11 @@ export function sourceSignature(record: unknown) {
 }
 
 export function memorySource(item: PrivateMemoryItem, dataClass: DataClass): MemoryReferenceSource {
-  const { fact, scope, opaqueId, revision, kind, origin, body } = item
-  return { surface: 'memory', scope, dataClass, fact, opaqueId, revision, signature: sourceSignature([kind, origin, body]) }
+  const { fact, scope, opaqueId, revision, kind, origin, body, status, epistemicClass } = item
+  return {
+    surface: 'memory', scope, dataClass, fact, opaqueId, revision,
+    signature: sourceSignature([kind, origin, body, status ?? 'active', epistemicClass ?? null]),
+  }
 }
 
 export function checkpointSource(record: CheckpointRecord, activeRefs: readonly MemoryReferenceSource[] = []): ReferenceSource {
@@ -94,7 +97,8 @@ export function sourcePermitted(stores: SourceStores, input: CurrentInput, scope
 
 function memoryContentCurrent(stores: SourceStores, source: MemoryReferenceSource) {
   const current = stores.privateStore.getByFact(source.scope, source.fact)
-  return !!current && current.revision === source.revision && current.opaqueId === source.opaqueId &&
+  return !!current && (current.status ?? 'active') === 'active' &&
+    current.revision === source.revision && current.opaqueId === source.opaqueId &&
     memorySource(current, source.dataClass).signature === source.signature
 }
 

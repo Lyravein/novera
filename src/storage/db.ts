@@ -16,6 +16,10 @@ export interface SqliteDb {
     Row = unknown,
     Params extends readonly SqliteParam[] = readonly SqliteParam[],
   >(sql: string): SqliteStatement<Row, Params>
+  prepare<
+    Row = unknown,
+    Params extends readonly SqliteParam[] = readonly SqliteParam[],
+  >(sql: string): SqliteStatement<Row, Params>
   run(
     sql: string,
     params?: readonly SqliteParam[],
@@ -35,6 +39,17 @@ export function wrapBunDatabase(db: Database): SqliteDb {
       Params extends readonly SqliteParam[] = readonly SqliteParam[],
     >(sql: string): SqliteStatement<Row, Params> {
       const stmt = db.query<Row, SQLQueryBindings[]>(sql)
+      return {
+        get: (...params: Params) => stmt.get(...params),
+        all: (...params: Params) => stmt.all(...params),
+        ...(typeof stmt.finalize === 'function' ? { finalize: () => stmt.finalize() } : {}),
+      }
+    },
+    prepare<
+      Row = unknown,
+      Params extends readonly SqliteParam[] = readonly SqliteParam[],
+    >(sql: string): SqliteStatement<Row, Params> {
+      const stmt = db.prepare<Row, SQLQueryBindings[]>(sql)
       return {
         get: (...params: Params) => stmt.get(...params),
         all: (...params: Params) => stmt.all(...params),

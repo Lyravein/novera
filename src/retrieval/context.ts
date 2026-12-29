@@ -182,11 +182,16 @@ export function createContextRetriever(deps: SourceStores & {
     attempt.budgetTokens = budget.maxTokens
     const search = (scopeKind: CandidateInput['scopeKind'], scope: string, limit: number): CandidateInput[] => {
       if (!memory) return []
+      const active = (item: CandidateInput['item']) => (item.status ?? 'active') === 'active'
+      // Eligibility is applied before LIMIT in the store so inactive matches
+      // cannot crowd out an active match; keep the filter for custom stores.
       if (deps.privateStore.searchTermsWithScores) {
         return deps.privateStore.searchTermsWithScores(scope, terms, { limit })
+          .filter(row => active(row.item))
           .map(row => ({ ...row, scopeKind, scope }))
       }
       return deps.privateStore.searchTerms(scope, terms, { limit })
+        .filter(active)
         .map((item, rankIndex) => ({ item, rankIndex, scopeKind, scope }))
     }
     const candidates = [...search('project', scope, budget.maxItems), ...search('global', GLOBAL_SCOPE, Math.min(4, budget.maxItems))]
@@ -229,9 +234,10 @@ export function createContextRetriever(deps: SourceStores & {
     if (selectedCheckpoint) {
       const activeRefs: MemoryReferenceSource[] = []
       if (enabled('memory') && selectedCheckpoint.memoryRefs.length) {
-        const wanted = new Set(selectedCheckpoint.memoryRefs)
-        for (const item of deps.privateStore.list(scope, { limit: 50, offset: 0 }).items) {
-          if (item.scope === scope && wanted.has(item.fact) && disclose(scope, dataClassFor('project', item))) {
+        for (const fact of new Set(selectedCheckpoint.memoryRefs)) {
+          const item = deps.privateStore.getByFact(scope, fact)
+          if (item && item.scope === scope && item.status === 'active' &&
+              disclose(scope, dataClassFor('project', item))) {
             activeRefs.push(memorySource(item, dataClassFor('project', item)))
           }
         }
@@ -288,7 +294,7 @@ export function createContextRetriever(deps: SourceStores & {
     const memoryMatches = (source: MemoryReferenceSource) => {
       if (typeof deps.privateStore.getByFact !== 'function') return true
       const current = deps.privateStore.getByFact(source.scope, source.fact)
-      return !!current && current.revision === source.revision &&
+      return !!current && (current.status ?? 'active') === 'active' && current.revision === source.revision &&
         memorySource(current, source.dataClass).signature === source.signature
     }
     const validateSources = () => {

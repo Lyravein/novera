@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { Plugin } from '@opencode/plugin'
 import manifest from '../package.json' with { type: 'json' }
 import { attachLifecycleHooks } from './adapters/opencode/lifecycle.js'
+import { extractVerifiedCommandsFromHostMessages } from './adapters/opencode/messages.js'
 import { attachSkillAdapter } from './adapters/opencode/skills.js'
 import { createBootstrapRunner } from './continuity/bootstrap.js'
 import { isLoopbackUrl } from './control/client.js'
@@ -252,6 +253,7 @@ export default Plugin.define({
                 privateStore: storage.privateStore,
                 listSessions: (input) => ctx.session.list(input),
                 getSessionContext: (sessionID) => ctx.session.context({ sessionID }),
+                extractSessionCommands: extractVerifiedCommandsFromHostMessages,
                 isBusy: () => (lifecycle?.activeExecutionCount() ?? 0) > 0,
                 leaseStore: storage.leases,
                 withMaintenanceTimeout: storage.withMaintenanceTimeout,

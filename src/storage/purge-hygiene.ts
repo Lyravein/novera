@@ -33,6 +33,14 @@ export function purgeFtsShadowTables(db: SqliteDb): { mode: 'secure-delete' | 'r
     mode = 'rebuild'
   }
   db.run("INSERT INTO memory_fts(memory_fts) VALUES('rebuild')")
+  if (db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='checkpoints_fts'").get()) {
+    try {
+      db.run("INSERT INTO checkpoints_fts(checkpoints_fts, rank) VALUES('secure-delete', 1)")
+    } catch {
+      // FTS5 secure-delete unsupported; rebuild below still scrubs deleted terms.
+    }
+    db.run("INSERT INTO checkpoints_fts(checkpoints_fts) VALUES('rebuild')")
+  }
   return { mode }
 }
 
@@ -225,6 +233,9 @@ export function forgetFactSql(db: SqliteDb, scope: string, fact: string): boolea
     [scope],
   )
   db.run('DELETE FROM memory_meta WHERE scope=? AND fact=?', [scope, fact])
+  if (db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_claims'").get()) {
+    db.run('DELETE FROM memory_claims WHERE scope=? AND fact=?', [scope, fact])
+  }
   db.run(
     'INSERT INTO generations(scope, epoch) VALUES(?,1) ON CONFLICT(scope) DO UPDATE SET epoch=epoch+1',
     [scope],
