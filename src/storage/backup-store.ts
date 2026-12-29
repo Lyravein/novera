@@ -1,5 +1,7 @@
+import { purgeScopeDecisions } from './admission-store.js'
 import type { Database } from 'bun:sqlite'
 import { wrapBunDatabase } from './db.js'
+import { reconcileExplicitDecisions } from './manual-decisions.js'
 import type { MemoryKind } from './private-memory.js'
 import { getLastPurgeAt, normalizeBodyHash } from './purge.js'
 import { GLOBAL_SCOPE, isValidScope } from './scope.js'
@@ -183,7 +185,10 @@ export function createBackupStore(
     // Pre-restore consistent snapshot must succeed before any mutation.
     const snapshotFile = deps.preRestoreSnapshot()
 
+    db.exec('SAVEPOINT novera_restore')
+    try {
     if (mode === 'replace') {
+      purgeScopeDecisions(wrapBunDatabase(db), scope)
       db.run('DELETE FROM memories WHERE scope=?', [scope])
       db.run('DELETE FROM memory_meta WHERE scope=?', [scope])
       db.run('DELETE FROM pending WHERE scope=?', [scope])
@@ -246,17 +251,24 @@ export function createBackupStore(
       imported++
     }
 
+    reconcileExplicitDecisions(wrapBunDatabase(db), scope)
     db.run('DELETE FROM pending WHERE scope=?', [scope])
     db.run('INSERT INTO generations VALUES(?,1) ON CONFLICT(scope) DO UPDATE SET epoch=epoch+1', [scope])
     db.exec("INSERT INTO memory_fts(memory_fts) VALUES('integrity-check')")
-
-    return {
+    const result: RestoreResult = {
       imported,
       skippedExcluded,
       skippedUncertain,
       skippedDuplicate,
       skippedFiltered,
       snapshotFile,
+    }
+    db.exec('RELEASE novera_restore')
+    return result
+    } catch (error) {
+      db.exec('ROLLBACK TO novera_restore')
+      db.exec('RELEASE novera_restore')
+      throw error
     }
   }
 

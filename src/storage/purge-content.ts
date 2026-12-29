@@ -1,3 +1,4 @@
+import { invalidatePendingNotices, purgeAuxiliaryDecision } from './admission-store.js'
 import { scrubOperationalLogs } from '../diagnostics/logger.js'
 import { removePublishedSkill, removeStagedSkillFiles } from '../skills/publisher.js'
 import type { SqliteDb } from './db.js'
@@ -33,6 +34,9 @@ function deleteGenericMatches(
   let deleted = 0
   for (const row of rows) {
     if (!rowMatches(row, needleLower)) continue
+    if (typeof row.id === 'string' && (table === 'checkpoints' || table === 'skill_companions')) {
+      purgeAuxiliaryDecision(db, scope, table === 'checkpoints' ? 'checkpoint' : 'companion', row.id)
+    }
     const res = db.run(`DELETE FROM ${table} WHERE rowid=?`, [row.__rowid as number])
     deleted += res.changes
   }
@@ -183,6 +187,7 @@ export function purgeByContentScan(
     const matchedProcedures = procedureRows.filter((row) => rowMatches(row, needleLower))
     for (const row of matchedProcedures) {
       if (typeof row.id !== 'string') continue
+      purgeAuxiliaryDecision(db, scope, 'proactive', row.id)
       db.run('DELETE FROM procedure_evidence WHERE scope=? AND procedure_id=?', [scope, row.id])
       db.run('DELETE FROM procedures WHERE scope=? AND id=?', [scope, row.id])
     }
@@ -192,12 +197,12 @@ export function purgeByContentScan(
     const deletedJobs = deleteGenericMatches(db, scope, 'learning_jobs', needleLower)
     matchedSkillIds = purgeMatchingSkills(db, scope, needleLower)
     const removedSkills = matchedSkillIds.size
+    invalidatePendingNotices(db, scope)
     deleteGenericMatches(db, scope, 'proactive_notices', needleLower)
 
     deleteGenericMatches(db, scope, 'pending', needleLower)
     deleteGenericMatches(db, scope, 'observations', needleLower)
     deleteGenericMatches(db, scope, 'exclusions', needleLower)
-    deleteGenericMatches(db, scope, 'memory_meta', needleLower)
     deleteGenericMatches(db, scope, 'import_cursors', needleLower)
     deleteGenericMatches(db, scope, 'import_seen_sessions', needleLower)
 
@@ -224,10 +229,25 @@ export function purgeByContentScan(
     }
   })
 
-  const scrubbedLogLines = deps.scrubLogs
-    ? deps.scrubLogs(needle)
-    : scrubOperationalLogs(needle)
-  if (deps.skillsRoot) removeReconciledSkillFiles(deps.skillsRoot, scope, [...matchedSkillIds])
-  const { walPending } = tryTruncateWal(db)
-  return { ...base, scrubbedLogLines, walPending }
+  return finishPurge(deps, base, scope, [...matchedSkillIds], needle)
+}
+
+export function finishPurge(
+  deps: PurgeDeps,
+  summary: PurgeSummary,
+  scope: string,
+  skillIds: readonly string[],
+  needle?: string,
+): PurgeSummary {
+  const finish = () => {
+    try {
+      if (needle) summary.scrubbedLogLines = (deps.scrubLogs ?? scrubOperationalLogs)(needle)
+      if (deps.skillsRoot) removeReconciledSkillFiles(deps.skillsRoot, scope, skillIds)
+    } finally {
+      summary.walPending = tryTruncateWal(deps.db).walPending
+    }
+  }
+  if (deps.afterCommit) deps.afterCommit(finish)
+  else finish()
+  return summary
 }

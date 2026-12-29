@@ -1,5 +1,5 @@
 import type { LearningStore } from '../storage/learning-store.js'
-import { exeName, extractVerifiedProjectFacts, tokenizeCommandSegments } from './capture.js'
+import { exeName, extractVerifiedProjectFacts, tokenizeCommandSegments, verifiedManagerInvocation } from './capture.js'
 
 export type SignalCategory =
   | 'test-run'
@@ -25,20 +25,6 @@ const GIT_SUBCOMMANDS = new Set(['rebase', 'merge', 'cherry-pick', 'bisect', 'su
 function classifySegment(cmd: string, next?: string, third?: string): NormalizedSignal | undefined {
   const effective = EXEC_WRAPPERS.has(cmd) && next ? next : cmd
   const arg = EXEC_WRAPPERS.has(cmd) ? third : next
-
-  if (
-    (JS_MANAGERS.has(cmd) && (next === 'install' || next === 'ci' || next === 'add' || next === 'remove')) ||
-    (cmd === 'uv' && (next === 'sync' || next === 'add' || next === 'pip')) ||
-    (cmd === 'poetry' && (next === 'install' || next === 'add')) ||
-    (cmd === 'cargo' && (next === 'add' || next === 'update')) ||
-    (cmd === 'go' && next === 'mod')
-  ) {
-    return {
-      category: 'pkg-install',
-      toolTag: `manager:${cmd}`,
-      triggerTerms: ['install', 'package', 'dependency', cmd],
-    }
-  }
 
   if (
     (JS_MANAGERS.has(cmd) && (next === 'build' || (next === 'run' && third === 'build'))) ||
@@ -155,18 +141,18 @@ export function classifyCommandSignal(command: string): NormalizedSignal | undef
 
   for (const tokens of segments) {
     const cmd = exeName(tokens[0])
+    const installation = segments.length === 1 ? verifiedManagerInvocation(tokens) : undefined
+    if (installation?.kind === 'install') {
+      return {
+        category: 'pkg-install',
+        toolTag: `manager:${installation.manager}`,
+        triggerTerms: ['install', 'package', 'dependency', installation.manager],
+      }
+    }
     const next = tokens.length > 1 ? exeName(tokens[1]) : undefined
     const third = tokens.length > 2 ? exeName(tokens[2]) : undefined
     const sig = classifySegment(cmd, next, third)
     if (sig) return sig
-  }
-
-  if (facts.manager) {
-    return {
-      category: 'pkg-install',
-      toolTag: `manager:${facts.manager}`,
-      triggerTerms: ['install', 'package', facts.manager],
-    }
   }
   return undefined
 }

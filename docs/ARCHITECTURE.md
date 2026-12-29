@@ -4,18 +4,22 @@ One-line responsibility index for modules under `src/`:
 
 - `src/server.ts`: OpenCode server plugin entrypoint wiring storage, local control server, lifecycle hooks, and coarse health RPC.
 - `src/adapters/opencode/lifecycle.ts`: OpenCode lifecycle adapter for verified capture, sanitized checkpointing, session deletion and revert cleanup, model limits, and `context` injection.
-- `src/adapters/opencode/skills.ts`: OpenCode skill transform/reload adapter publishing active `novera-*` skills and reconciling manual-skill companions.
+- `src/adapters/opencode/model-limits.ts`: Resolve and refresh per-location model limits for effective context budgets.
+- `src/adapters/opencode/skills.ts`: OpenCode skill publishing and event-driven reconciliation that discards stale list responses across reloads.
 - `src/tui.tsx`: OpenCode TUI plugin entrypoint registering `/novera` commands, help picker, panel/router views, and footer/sidebar status slots.
 - `src/rpc.ts`: Shared Zod schemas and coarse health RPC contract (`status`, `doctorSummary`).
 - `src/storage/index.ts`: SQLite initialization, owner-only path checks, WAL/FTS5 verification, and pre-migration snapshots.
 - `src/storage/db.ts`: Minimal `SqliteDb` interface and `wrapBunDatabase` adapter decoupling domain stores from `bun:sqlite`.
 - `src/storage/lease-store.ts`: Per-scope SQLite scheduler lease store preventing cross-window maintenance races without starving other scopes.
 - `src/storage/fs-guard.ts`: Cross-platform data/runtime path resolution (`XDG`/`HOME` on Linux, `LOCALAPPDATA`/`USERPROFILE\AppData\Local` on Windows), symlink/reparse-point guards, and POSIX permission/fsync helpers.
-- `src/storage/schema.ts`: Versioned SQLite DDL migrations (v1-v7) and expected schema object lists.
+- `src/storage/schema.ts`: Versioned SQLite DDL migrations (v1-v10) and expected schema object lists.
 - `src/storage/scope.ts`: Internal project UUID resolution from canonical real paths and host project IDs.
 - `src/storage/project-relink.ts`: Candidate discovery and transactional scope migration for moved or renamed project folders.
 - `src/storage/memory.ts`: Scoped observation admission, revision conflict resolution, forget exclusions, and FTS5 retrieval.
-- `src/storage/private-memory.ts`: Explicit user memory CRUD, FTS5 search, forget semantics, and scope revision fingerprints.
+- `src/storage/admission-types.ts`: Closed admission vocabulary, event fields, scoped session digests and auxiliary identifiers.
+- `src/storage/admission-store.ts`: Bounded owner history, deletion barriers and purge of linked project, global and session decisions.
+- `src/storage/opaque-id.ts`: Deterministic memory revision identifiers derived from scope, fact and revision.
+- `src/storage/private-memory.ts`: Explicit user memory CRUD, scored scoped FTS5 search, scoped opaque ID lookup, forget semantics, and scope revision fingerprints.
 - `src/storage/purge.ts`: Transactional session and forget-by-ID cleanup, plus purge hygiene and content-scan exports.
 - `src/storage/purge-hygiene.ts`: SQLite/FTS5/WAL purge hygiene, normalized body hashes, shared forget helpers, and outdated artifact listing/purge.
 - `src/storage/purge-content.ts`: Content-scan purge across memories, checkpoints, episodes, procedures, jobs, skills, logs, and skill files.
@@ -28,7 +32,7 @@ One-line responsibility index for modules under `src/`:
 - `src/storage/skill-types.ts`: Skill store domain types, constants, and SQLite row mappers.
 - `src/storage/skill-companions-store.ts`: Skill evaluation and manual-skill companion fingerprint SQLite operations.
 - `src/storage/skill-store.ts`: Learned skill versions (active + 5), promotions, rollbacks, disables, and forget invalidation.
-- `src/storage/metrics-store.ts`: Aggregate 30-day retrieval latency, token estimates, slow-skip counters, and daily trend summaries.
+- `src/storage/metrics-store.ts`: Buffer up to 500 retrieval samples per location, persist batches, prune scoped history and summarize trends.
 - `src/integrations/graphify.ts`: Optional read-only `graphify-out/graph.json` inspector and secret-filtered module summary selector.
 - `src/diagnostics/logger.ts`: Privacy-sanitized diagnostic logger emitting component and error codes without private content.
 - `src/diagnostics/platform.ts`: Honest host platform compatibility matrix (`linux-x64` verified; `win32-x64` unverified pending host test) and privacy-safe `/novera doctor` summary formatter.
@@ -36,22 +40,28 @@ One-line responsibility index for modules under `src/`:
 - `src/skills/validator.ts`: Skill ID/format/safety validation, secret filtering, and manual/learned duplicate detection.
 - `src/skills/publisher.ts`: Owner-only `skills/staging/` and `skills/learned/` atomic `SKILL.md` writer and startup reconciler.
 - `src/skills/companions.ts`: Manual-skill SHA-256 fingerprint reconciliation (`needs_revalidation`/`suspended`) and companion context selection.
+- `src/storage/manual-decisions.ts`: Protect explicit runner and manager choices against conflicting automatic observations.
+- `src/learning/command-segments.ts`: Tokenize bounded shell commands and exclude ambiguous chains and heredoc bodies.
 - `src/learning/capture.ts`: Deterministic closed-enum project-fact extraction from shell/tool commands without retaining raw inputs.
 - `src/learning/episodes.ts`: Normalized command outcome observation, failure-to-recovery episode capture, and failing-procedure demotion.
 - `src/learning/reflection.ts`: Single-concurrency reflection worker with lease validation, generation checks, and deterministic offline fallback.
 - `src/learning/retention.ts`: Retention sweep wrapper archiving old candidates and purging expired episodes, checkpoints, notices, and jobs.
-- `src/learning/scheduler.ts`: Opportunistic idle maintenance scheduler triggering debounced reflection and periodic retention sweeps.
+- `src/learning/scheduler.ts`: Lease-gated idle retrieval flushes, admission pruning, debounced reflection and periodic retention sweeps.
 - `src/inference/selector.ts`: Reflection model selector enforcing `auto`/`custom`/`local`/`offline` policy and verified-free cost checks.
+- `src/retrieval/admission-trace.ts`: Per-location decision buffer with bounded pending reads, source and session validation, and post-commit acknowledgement.
 - `src/retrieval/budget.ts`: Dynamic context token/char budget computation from active model context/output limits and resume mode.
-- `src/retrieval/ranking.ts`: Weighted relevance scoring (BM25, exact token overlap, scope/origin, kind, recency) with noise cutoff.
-- `src/retrieval/proactive.ts`: Deduplicated per-task proactive procedure suggestions and quarantined-conflict notices.
-- `src/retrieval/query.ts`: User objective extraction, English/Indonesian alias expansion, and bounded `<novera-reference>` formatting.
-- `src/retrieval/context.ts`: Scoped FTS5 and continuity retrieval gated by `canDisclose`, model budget, and revision/policy rechecks.
+- `src/retrieval/ranking.ts`: Per-scope BM25 normalization, coverage and relevance filtering, deduplication and labeled lexical miss classification.
+- `src/retrieval/proactive.ts`: Select procedure suggestions and conflict notices, deduplicate pending and stored notices, and buffer rendered notices.
+- `src/retrieval/query.ts`: User objective extraction, English/Indonesian alias expansion, and bounded whole-instruction selection and canonical reference rendering.
+- `src/retrieval/turn-cache.ts`: Bounded per-location turn admission, frozen references and abstentions, invalidation and reuse decisions.
+- `src/retrieval/reference-sources.ts`: Ephemeral rendered source identities, bounded revision checks and grant revalidation for reuse.
+- `src/retrieval/context.ts`: Policy-gated selection of memory, checkpoint, proactive, companion and Graphify sources with final rendered decisions.
 - `src/continuity/checkpoint.ts`: Secret-filtered manual and automated checkpoint drafting, compaction staging, and stale-handoff formatting.
 - `src/continuity/bootstrap.ts`: Bounded 30-day historical import runner with cursor persistence, fork deduplication, exclusion checks, and load deferral.
 - `src/backup/zip.ts`: Zero-dependency ZIP writer/reader with CRC-32, bounds, and zip-slip/zip-bomb rejection.
 - `src/backup/archive.ts`: Portable archive export, manifest/checksum validation, secret filtering, and restore staging.
 - `src/privacy/filter.ts`: Secret, credential, token, and control-character validation for explicit memory text and destinations.
+- `src/privacy/server-approvals.ts`: Assembles the local approval service from active server storage and project context.
 - `src/privacy/approvals.ts`: In-memory preview/commit approval engine with single-use plan tokens, TTL, and drift checks.
 - `src/privacy/approval-reads.ts`: Authorized local read handlers for memories, grants, backups, continuity, learning, skills, stats, and projects.
 - `src/privacy/memory-actions.ts`: Preview validation and transactional commit handlers for memory CRUD, disclosure grants, backups, and project relink.
@@ -70,6 +80,7 @@ One-line responsibility index for modules under `src/`:
 - `src/ui/continuity.ts`: TUI dialog flows for `/novera handoff`, `resume`, and `import` over local IPC.
 - `src/ui/learning.ts`: TUI dialog flows for `/novera settings`, `reflect`, and `learn` over local IPC.
 - `src/ui/skills.ts`: TUI dialog flows for `/novera skills` evolution modes, promotions, rollbacks, disables, and companion revalidation.
+- `src/ui/admission.ts`: Private owner-only admission summary and `/novera why` history with sanitized labels.
 - `src/ui/stats.ts`: TUI dialog flows for `/novera stats` trends and `/novera report` sanitized diagnostic summaries.
 - `src/gui.tsx`: OpenCode Desktop GUI entrypoint (`./gui-experimental`) registering Command Palette, `/novera`, side `Panel`, `SettingsPage`, and `ComposerPill`.
 - `src/gui/ipc.ts`: Effect Schema Electron IPC contract (`novera.control`) between Desktop renderer windows and main process.
@@ -79,3 +90,11 @@ One-line responsibility index for modules under `src/`:
 - `src/gui/actions.ts`: Desktop GUI health, memory/grants flows, and `/novera` command dispatcher.
 - `src/gui/panel.tsx`: SolidJS Desktop side panel showing project overview metrics and searchable project memories.
 - `src/gui/settings.tsx`: Native OpenCode Desktop `SettingsPage` for learning inference mode, pause, local-only disclosure, skill mode, and maintenance actions.
+
+## Alpha 2 evaluation
+
+- `tests/evaluation/corpus.mjs` seeds deterministic Harbor and Ridge memories and builds the static guide from the frozen labels.
+- `tests/evaluation/offline.mjs` measures retrieval, placement, invalidation and attempted writes on an isolated Bun SQLite database.
+- `tests/evaluation/live-abd-benchmark.mjs` rotates scenario arms, scores paired outcomes and keeps replay separate from the live verdict.
+- `tests/evaluation/opencode-runner.mjs` checks the pinned host and creates disposable snapshots for the authorized model.
+- `tests/evaluation/live-plugin.mjs` restricts the evaluation host to synthetic reads and records counts without saving transcripts.

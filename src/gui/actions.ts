@@ -1,6 +1,7 @@
 import type { Context } from '@opencode/plugin/gui'
 import { formatDoctorSummary } from '../diagnostics/platform.js'
 import { doctor, health, novera } from '../rpc.js'
+import { formatAdmissionWhyLines, type AdmissionPage } from '../ui/admission.js'
 import { isPrivateCommand, NOVERA_COMMANDS, type NoveraCommandName } from '../ui/commands.js'
 import {
   callControl,
@@ -117,6 +118,20 @@ async function runPrivateDesktop(ctx: Context, command: string, target: DesktopT
       description: 'Local owner desktop sidecar session required.',
       variant: 'error',
     })
+    return
+  }
+
+  if (command === 'why') {
+    const current = () => {
+      const session = ctx.sessions.current()
+      return !ctx.signal.aborted && session?.id === target.sessionId && session?.server.id === target.serverId &&
+        session.location?.directory === target.directory
+    }
+    if (!current()) return
+    const page = await callControl<AdmissionPage>(ctx, target, 'read.admission', { scopeKind: 'project' })
+    if (!current()) return
+    if (!page.ok) ctx.toast.show({ title: 'Private controls unavailable', variant: 'error' })
+    else await ctx.dialogs.alert({ title: 'Novera admission history', description: formatAdmissionWhyLines(page.data.events).join('\n') })
     return
   }
 

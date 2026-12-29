@@ -28,6 +28,7 @@ export type PrivateCommandName =
   | 'learn'
   | 'settings'
   | 'skills'
+  | 'why'
   | 'stats'
   | 'report'
 
@@ -43,6 +44,7 @@ export interface NoveraCommandSpec {
 const COMMAND_ROWS: ReadonlyArray<readonly [NoveraCommandName, NoveraCommandCategory, NoveraCommandKind, string]> = [
   ['help', 'Overview', 'help', 'Browse and run /novera subcommands'],
   ['status', 'Overview', 'health', 'Check Novera server and storage readiness'],
+  ['why', 'Overview', 'private', 'Explain recent context selections and near misses'],
   ['stats', 'Overview', 'private', 'View retrieval latency, token estimates, and 7-day trends'],
   ['panel', 'Overview', 'panel', 'Toggle the Novera side panel or dashboard view'],
   ['memory', 'Memory & Privacy', 'private', 'Browse and inspect project or global memories'],

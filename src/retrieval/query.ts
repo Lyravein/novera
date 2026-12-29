@@ -15,6 +15,7 @@ export function sanitizeReferenceLine(text: string): string {
 
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'with', 'this', 'that', 'what', 'which', 'should', 'use', 'run',
+  'is', 'it', 'in', 'then', 'give', 'its', 'do', 'if', 'by',
   'how', 'from', 'into', 'have', 'your', 'yang', 'dan', 'untuk', 'dengan', 'dari',
   'ini', 'itu', 'apa', 'mana', 'pakai', 'bisa', 'bagaimana', 'sini', 'please',
 ])
@@ -74,11 +75,11 @@ const ALIAS_MAP: Readonly<Record<string, readonly string[]>> = {
   graphify: ['grafik'],
 }
 
-export function extractUserObjectiveText(messages: ReadonlyArray<unknown>): string {
+export function latestUserObjective(messages: ReadonlyArray<unknown>): { text: string; id?: string } {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]
     if (!msg || typeof msg !== 'object') continue
-    const rec = msg as { role?: unknown; content?: unknown }
+    const rec = msg as { id?: unknown; role?: unknown; content?: unknown }
     if (rec.role !== 'user' || !Array.isArray(rec.content)) continue
     const parts: string[] = []
     for (const part of rec.content) {
@@ -89,9 +90,13 @@ export function extractUserObjectiveText(messages: ReadonlyArray<unknown>): stri
       }
     }
     const joined = parts.join(' ').trim()
-    if (joined) return joined.slice(0, 2000)
+    if (joined) return { text: joined.slice(0, 2000), id: typeof rec.id === 'string' ? rec.id : undefined }
   }
-  return ''
+  return { text: '' }
+}
+
+export function extractUserObjectiveText(messages: ReadonlyArray<unknown>): string {
+  return latestUserObjective(messages).text
 }
 
 export function buildSearchTerms(text: string): string[] {
@@ -114,9 +119,8 @@ export function buildSearchTerms(text: string): string[] {
   }
 
   for (const token of coreTokens) {
-    const aliases = ALIAS_MAP[token]
-    if (!aliases) continue
-    for (const alias of aliases) {
+    if (!Object.hasOwn(ALIAS_MAP, token)) continue
+    for (const alias of ALIAS_MAP[token]) {
       add(alias)
       if (out.length >= 12) break
     }
@@ -132,10 +136,27 @@ export type FormatReferenceOptions = {
   handoffLines?: readonly string[]
 }
 
+type ReferenceItem = {
+  scopeKind: 'project' | 'global'
+  kind: string
+  opaqueId?: string
+  body: string
+}
+
+const kindOrder = new Map(['decision', 'procedure', 'fact', 'preference', 'note'].map((kind, i) => [kind, i]))
+
 export function formatReferenceBlock(
-  items: ReadonlyArray<{ scopeKind: 'project' | 'global'; kind: string; body: string }>,
+  items: readonly ReferenceItem[],
   options: number | FormatReferenceOptions = 1600,
 ): string | undefined {
+  return renderReferenceBlock(items, options).block
+}
+
+/** Accept whole items in relevance order, then render only those items in canonical order. */
+export function renderReferenceBlock<T extends ReferenceItem>(
+  items: readonly T[],
+  options: number | FormatReferenceOptions = 1600,
+) {
   const maxChars = typeof options === 'number' ? options : (options.maxChars ?? 1600)
   const maxItems = typeof options === 'number' ? 6 : Math.max(options.maxItems ?? 6, 0)
   const handoffLines = typeof options === 'number' ? [] : (options.handoffLines ?? [])
@@ -144,6 +165,7 @@ export function formatReferenceBlock(
   const footer = REF_FOOTER
   const seenBodies = new Set<string>()
   const lines: string[] = []
+  const renderedLines = new Set<string>()
   let totalLen = header.length + footer.length
 
   for (const rawLine of handoffLines) {
@@ -151,26 +173,38 @@ export function formatReferenceBlock(
     if (!checked.ok) continue
     const safeLine = sanitizeReferenceLine(checked.body)
     if (totalLen + 1 + safeLine.length > maxChars) break
+    renderedLines.add(rawLine)
     lines.push(safeLine)
     totalLen += 1 + safeLine.length
   }
 
-  let itemCount = 0
+  const accepted: Array<{ item: T; line: string }> = []
   for (const item of items) {
-    if (itemCount >= maxItems) break
+    if (accepted.length >= maxItems) break
     const checked = validateMemoryBody(item.body)
     if (!checked.ok) continue
     const safeBody = sanitizeReferenceLine(checked.body)
     const key = safeBody.toLowerCase()
     if (seenBodies.has(key)) continue
-    const line = `- [${item.scopeKind}/${item.kind}] ${safeBody}`
+    const id = item.opaqueId ? `#${item.opaqueId}` : ''
+    const line = `- [${item.scopeKind}/${item.kind}${id}] ${safeBody}`
     if (totalLen + 1 + line.length > maxChars) continue
     seenBodies.add(key)
-    lines.push(line)
+    accepted.push({ item, line })
     totalLen += 1 + line.length
-    itemCount++
   }
 
-  if (lines.length === 0) return undefined
-  return `${header}\n${lines.join('\n')}${footer}`
+  accepted.sort(({ item: a }, { item: b }) => {
+    const byKind = (kindOrder.get(a.kind) ?? 5) - (kindOrder.get(b.kind) ?? 5)
+    if (byKind) return byKind
+    const left = a.opaqueId ?? a.body
+    const right = b.opaqueId ?? b.body
+    return left < right ? -1 : left > right ? 1 : 0
+  })
+  for (const { line } of accepted) lines.push(line)
+  return {
+    block: lines.length ? `${header}\n${lines.join('\n')}${footer}` : undefined,
+    renderedLines,
+    rendered: accepted.map(({ item }) => item),
+  }
 }

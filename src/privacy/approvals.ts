@@ -5,22 +5,13 @@ import type { BackupStore, RestoreResult } from '../storage/backup-store.js'
 import type { CheckpointRecord, ContinuityStore, ImportCursorRecord } from '../storage/continuity-store.js'
 import type { SqliteDb } from '../storage/db.js'
 import type { DisclosureGrant, GrantStore } from '../storage/grants.js'
-import type {
-  LearningSettings,
-  LearningStore,
-} from '../storage/learning-store.js'
+import type { LearningSettings, LearningStore } from '../storage/learning-store.js'
 import type { MetricsStore } from '../storage/metrics-store.js'
 import type { PrivateMemoryItem, PrivateMemoryStore } from '../storage/private-memory.js'
 import type { ProjectScopeSummary, RelinkResult } from '../storage/project-relink.js'
 import type { PurgeDeps } from '../storage/purge.js'
-import type {
-  SkillCompanionRecord,
-  SkillRecord,
-  SkillSettings,
-  SkillStore,
-  SkillVersionRecord,
-} from '../storage/skill-store.js'
-import { createApprovalReaders, resolveTargetScope } from './approval-reads.js'
+import type { SkillCompanionRecord, SkillRecord, SkillSettings, SkillStore, SkillVersionRecord } from '../storage/skill-store.js'
+import { type AdmissionInput, type TraceReader, createApprovalReaders, resolveTargetScope } from './approval-reads.js'
 import {
   commitContinuityAction,
   isContinuityAction,
@@ -93,6 +84,7 @@ type PendingPlan = {
   expiresAt: number
   consumed: boolean
   archiveSha256?: string
+  artifactRevision?: string
   sanitizedDraft?: SanitizedCheckpointDraft
   validatedSkill?: { draft: ValidatedSkillDraft; markdown: string; contentHash: string }
   companionTarget?: { targetSkillId: string; fingerprint: string; guidance: string; triggerTerms: string[] }
@@ -109,7 +101,7 @@ export type ApprovalService = ReturnType<typeof createApprovalService>
 export function createApprovalService(deps: {
   privateStore: Pick<
     PrivateMemoryStore,
-    'scopeRevision' | 'list' | 'search' | 'getByFact' | 'remember' | 'edit' | 'forget' | 'runImmediate'
+    'changeStamp' | 'resolveByOpaqueIds' | 'scopeRevision' | 'list' | 'search' | 'getByFact' | 'remember' | 'edit' | 'forget' | 'runImmediate'
   >
   grants: Pick<GrantStore, 'policyRevision' | 'listActive' | 'get' | 'create' | 'revoke'>
   backup?: BackupStore
@@ -117,6 +109,7 @@ export function createApprovalService(deps: {
   learning?: LearningStore
   skills?: SkillStore
   metrics?: MetricsStore
+  traceBuffer?: TraceReader
   skillsRootDir?: () => string
   skillsRoot?: string
   dataDir?: string
@@ -128,6 +121,7 @@ export function createApprovalService(deps: {
   worktree?: string
   now?: () => number
   ttlMs?: number
+  onScopeMutated?: (scope: string) => void
 }) {
   const now = deps.now ?? (() => Date.now())
   const ttlMs = deps.ttlMs ?? 60_000
@@ -155,6 +149,7 @@ export function createApprovalService(deps: {
       learning: deps.learning,
       skills: deps.skills,
       metrics: deps.metrics,
+      traceBuffer: deps.traceBuffer,
       getInstalledManualSkills: deps.getInstalledManualSkills,
       listProjects: deps.listProjects,
       worktree: deps.worktree,
@@ -185,6 +180,7 @@ export function createApprovalService(deps: {
     let summary = ''
     let consequences = ''
     let archiveSha256: string | undefined
+    let artifactRevision: string | undefined
     let sanitizedDraft: SanitizedCheckpointDraft | undefined
     let validatedSkill: { draft: ValidatedSkillDraft; markdown: string; contentHash: string } | undefined
     let companionTarget: { targetSkillId: string; fingerprint: string; guidance: string; triggerTerms: string[] } | undefined
@@ -244,6 +240,7 @@ export function createApprovalService(deps: {
       summary = checked.summary
       consequences = checked.consequences
       archiveSha256 = checked.archiveSha256
+      artifactRevision = checked.artifactRevision
     }
 
     const scopeRevision = deps.privateStore.scopeRevision(resolvedScope)
@@ -263,6 +260,7 @@ export function createApprovalService(deps: {
         learningRevision,
         skillRevision,
         archiveSha256: archiveSha256 ?? null,
+        artifactRevision,
       }))
       .digest('hex')
     const planId = randomUUID()
@@ -285,6 +283,7 @@ export function createApprovalService(deps: {
       expiresAt,
       consumed: false,
       archiveSha256,
+      artifactRevision,
       sanitizedDraft,
       validatedSkill,
       companionTarget,
@@ -353,6 +352,8 @@ export function createApprovalService(deps: {
     plans.delete(input.planId)
 
     try {
+      // File deletion and WAL checkpoints must wait for the outermost COMMIT.
+      const cleanup: Array<() => void> = []
       const data = deps.privateStore.runImmediate(() => {
         if (
           deps.privateStore.scopeRevision(plan.resolvedScope) !== plan.scopeRevision ||
@@ -407,6 +408,7 @@ export function createApprovalService(deps: {
           return { committed: true as const, ...committed }
         }
         const committed = commitMemoryAction({
+          afterCommit: (fn) => cleanup.push(fn),
           privateStore: deps.privateStore,
           grants: deps.grants,
           backup: deps.backup,
@@ -422,11 +424,21 @@ export function createApprovalService(deps: {
           scopeKind: plan.scopeKind,
           action: act,
           archiveSha256: plan.archiveSha256,
+          artifactRevision: plan.artifactRevision,
           nowMs: commitTs,
         })
         if (!committed) throw new StalePlanError()
         return { committed: true as const, ...committed }
       })
+      try {
+        if (['edit', 'forget', 'purge.content', 'backup.restore', 'project.relink', 'grant.create', 'grant.revoke',
+          'checkpoint.resume', 'checkpoint.complete', 'procedure.invalidate', 'retention.run'].includes(plan.action.type)) {
+          deps.onScopeMutated?.(plan.resolvedScope)
+        }
+        if (plan.action.type === 'project.relink') deps.onScopeMutated?.(plan.action.sourceScopeId)
+      } finally {
+        for (const finish of cleanup) finish()
+      }
       return { ok: true, data }
     } catch (error) {
       if (error instanceof StalePlanError) return { ok: false, code: 'stale' }
@@ -472,6 +484,7 @@ export function createApprovalService(deps: {
     readLearning: (v: TrustedViewer, ps: string) => readersFor(v).readLearning(ps),
     readSkills: (v: TrustedViewer, ps: string, input: { includeDisabled?: boolean }) =>
       readersFor(v).readSkills(ps, input),
+    readAdmission: (v: TrustedViewer, ps: string, input: AdmissionInput) => readersFor(v).readAdmission(ps, input),
     readStats: (v: TrustedViewer, ps: string) => readersFor(v).readStats(ps),
     readProjects: (v: TrustedViewer, ps: string) => readersFor(v).readProjects(ps),
     isAuthorized,

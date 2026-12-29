@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
-import { basename } from 'node:path'
+import { exeName, stripBareQuotes, tokenizeCommandSegments } from './command-segments.js'
+
+export { exeName, stripBareQuotes, tokenizeCommandSegments }
 
 export type VerifiedProjectFacts = {
   runner?: 'vitest' | 'jest' | 'pytest' | 'bun-test' | 'node-test' | 'cargo-test' | 'go-test'
@@ -14,50 +16,18 @@ const CARGO_SUBCOMMANDS = new Set(['build', 'check', 'test', 'clippy', 'fmt', 'r
 const GO_SUBCOMMANDS = new Set(['build', 'test', 'vet', 'mod', 'run', 'generate'])
 const UV_SUBCOMMANDS = new Set(['sync', 'add', 'remove', 'run', 'pip', 'lock'])
 const POETRY_SUBCOMMANDS = new Set(['install', 'add', 'remove', 'run', 'lock', 'update'])
+const INSTALL_SUBCOMMANDS: Readonly<Record<string, ReadonlySet<string>>> = {
+  npm: new Set(['install', 'ci']),
+  pnpm: new Set(['install', 'add', 'remove']),
+  yarn: new Set(['install', 'add', 'remove']),
+  bun: new Set(['install', 'add', 'remove']),
+  cargo: new Set(['add', 'update']),
+  go: new Set(['mod']),
+  uv: new Set(['sync', 'add', 'remove', 'pip']),
+  poetry: new Set(['install', 'add', 'remove']),
+}
+const SAFE_MANAGER_SUBCOMMANDS = new Set(['build', 'check', 'clippy', 'fmt', 'vet'])
 const SHELL_TOOLS = new Set(['bash', 'shell', 'run_shell', 'terminal'])
-const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/
-
-export function stripBareQuotes(token: string): string {
-  if (token.length >= 2) {
-    const first = token[0]
-    const last = token[token.length - 1]
-    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
-      return token.slice(1, -1)
-    }
-  }
-  return token
-}
-
-export function exeName(token: string): string {
-  const clean = stripBareQuotes(token)
-  return clean.includes('/') ? basename(clean) : clean
-}
-
-export function tokenizeCommandSegments(command: string): string[][] {
-  if (typeof command !== 'string' || !command.trim() || command.length > 4096) {
-    return []
-  }
-  const out: string[][] = []
-  const segments = command.split(/&&|\|\||[;|\n]/)
-  for (const rawSegment of segments) {
-    const trimmed = rawSegment.trim()
-    if (!trimmed || trimmed.startsWith('#')) continue
-    const tokens = trimmed.split(/\s+/).filter(Boolean)
-    let idx = 0
-    while (idx < tokens.length) {
-      const tok = stripBareQuotes(tokens[idx])
-      if (ENV_ASSIGN_RE.test(tok) || tok === 'env' || tok === 'command') {
-        idx++
-        continue
-      }
-      break
-    }
-    if (idx < tokens.length) {
-      out.push(tokens.slice(idx))
-    }
-  }
-  return out
-}
 
 export function deterministicUuid(namespace: string, key: string): string {
   const digest = createHash('sha256').update(`${namespace}\0${key}`).digest()
@@ -68,68 +38,376 @@ export function deterministicUuid(namespace: string, key: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
 }
 
+const RUNNER_NAMES = new Set(['vitest', 'jest', 'pytest'])
+const QUERY_FLAGS = new Set(['--version', '-V', '--help', '-h'])
+const OPTION_VALUE_FLAGS = new Set([
+  '-p', '--package', '-c', '--call', '--cache', '--registry', '--userconfig', '--prefix',
+  '--workspace', '-w', '-C', '--dir', '--filter', '-F', '--filter-prod', '--shell',
+  '--script-shell', '--node-options', '--loglevel', '--location', '--tag', '--otp',
+  '--omit', '--include', '--save-prefix', '--sso-type', '--cwd', '--reporter',
+  '--workspace-concurrency', '--config-dir', '--config',
+  '--with', '--with-editable', '--with-requirements', '--extra', '--group', '--only-group',
+  '--python', '--python-platform', '--project', '--directory', '--env-file', '--cache-dir',
+  '--refresh-package', '--index-url', '--default-index', '--find-links',
+])
+const OPTION_BOOLEAN_FLAGS = new Set([
+  '--yes', '-y', '--quiet', '-q', '--silent', '--no-install', '--ignore-scripts',
+  '--verbose', '--dry-run', '--offline', '--prefer-offline', '--no-audit', '--no-fund',
+  '--prod', '--production', '--dev', '--save', '--save-dev', '--global', '-g',
+  '--no-project', '--all-extras', '--all-groups', '--no-dev', '--no-default-groups',
+  '--locked', '--frozen', '--isolated', '--no-sync', '--refresh', '--reinstall',
+  '--no-cache', '--no-env-file', '--gui-script',
+])
+
+function hasQueryFlag(tokens: readonly string[], from: number): boolean {
+  for (let index = from; index < tokens.length; index++) {
+    if (QUERY_FLAGS.has(stripBareQuotes(tokens[index]))) return true
+  }
+  return false
+}
+
+const NODE_OPTION_VALUE_FLAGS = new Set([
+  '-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions',
+  '--input-type', '--env-file', '--env-file-if-exists', '--test-reporter', '--test-reporter-destination',
+  '--test-name-pattern', '--test-timeout', '--test-concurrency', '--test-shard',
+  '--max-old-space-size', '--max-semi-space-size', '--stack-size', '--inspect-port',
+  '--watch-path', '--title', '--diagnostic-dir', '--redirect-warnings', '--icu-data-dir',
+  '--openssl-config', '--tls-cipher-list', '--experimental-default-type',
+])
+
+function isNodeTestCommand(tokens: readonly string[]): boolean {
+  let found = false
+  for (let index = 1; index < tokens.length; index++) {
+    const token = stripBareQuotes(tokens[index])
+    if (token === '--') return found
+    if (token === '-e' || token === '--eval' || token === '-p' || token === '--print' ||
+        token.startsWith('--eval=') || token.startsWith('--print=')) return false
+    if (!token.startsWith('-') || token === '-') return found
+    if (token === '--test') {
+      found = true
+      continue
+    }
+    if (!token.includes('=') && NODE_OPTION_VALUE_FLAGS.has(token)) {
+      index++
+      if (index >= tokens.length) return false
+    }
+  }
+  return found
+}
+
+const RUNNER_INFO_ONLY_FLAGS = new Set([
+  'help', 'version', 'debug', 'showconfig', 'collectonly', 'co', 'list', 'listtests',
+  'fixtures', 'fixturespertest', 'funcargs', 'clearcache', 'cacheshow', 'setupplan', 'setuponly',
+  'markers', 'norun',
+])
+const RUNNER_VALUE_FLAGS = new Set([
+  'require', 'import', 'loader', 'c', 'config', 'configdir', 'dir', 'root', 'mode', 'reporter',
+  'outputfile', 'workspace', 'project', 'environment', 'testnamepattern', 't', 'filter',
+  'filterprod', 'maxworkers', 'minworkers', 'pool', 'shard', 'sequence', 'cachedirectory',
+  'testreporter', 'testreporterdestination', 'testtimeout', 'testconcurrency', 'testshard',
+  'maxoldspacesize', 'maxsemispacesize', 'stacksize', 'shell',
+])
+
+function runnerFlagKey(token: string): string | undefined {
+  const clean = stripBareQuotes(token)
+  if (!clean.startsWith('-') || clean === '-' || clean === '--') return undefined
+  const long = clean.startsWith('--')
+  const body = (long ? clean.slice(2) : clean.slice(1)).split('=')[0]
+  if (!body) return undefined
+  const canonical = body.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace(/[-_]/g, '')
+  return long ? canonical.toLowerCase() : canonical
+}
+
+function isInfoOnlyRunnerFlag(runner: NonNullable<VerifiedProjectFacts['runner']>, token: string): boolean {
+  const key = runnerFlagKey(token)
+  if (!key) return false
+  if (RUNNER_INFO_ONLY_FLAGS.has(key.toLowerCase())) return true
+  if (key === 'h' || key === 'V') return true
+  return (runner === 'jest' || runner === 'vitest') && key === 'v'
+}
+
+function isListingRunner(runner: NonNullable<VerifiedProjectFacts['runner']>, tokens: readonly string[], from: number): boolean {
+  for (let index = from; index < tokens.length; index++) {
+    const token = stripBareQuotes(tokens[index])
+    if (token === '--') break
+    if (isInfoOnlyRunnerFlag(runner, token)) return true
+  }
+  let index = from
+  let firstPositional: string | undefined
+  while (index < tokens.length) {
+    const token = stripBareQuotes(tokens[index])
+    if (token === '--') break
+    if (token.startsWith('-') && token !== '-') {
+      if (isInfoOnlyRunnerFlag(runner, token)) return true
+      const key = runnerFlagKey(token)
+      if (!token.includes('=') && key && RUNNER_VALUE_FLAGS.has(key.toLowerCase())) index += 2
+      else index += 1
+      continue
+    }
+    if (runner === 'vitest' && firstPositional === undefined) firstPositional = token
+    index += 1
+  }
+  return runner === 'vitest' && firstPositional === 'list'
+}
+
+function parsePositional(
+  tokens: readonly string[],
+  from: number,
+  valueFlags: ReadonlySet<string>,
+): { name: string; index: number } | undefined {
+  let index = from
+  while (index < tokens.length) {
+    const token = stripBareQuotes(tokens[index])
+    if (token === '--') {
+      index++
+      break
+    }
+    if (token.startsWith('-')) {
+      index++
+      if (token.includes('=')) continue
+      if (valueFlags.has(token)) {
+        index++
+        continue
+      }
+      if (OPTION_BOOLEAN_FLAGS.has(token) || QUERY_FLAGS.has(token)) continue
+      return undefined
+    }
+    return { name: exeName(tokens[index]), index }
+  }
+  return index < tokens.length ? { name: exeName(tokens[index]), index } : undefined
+}
+
+type Manager = NonNullable<VerifiedProjectFacts['manager']>
+
+const MANAGER_SUBCOMMAND_SETS: Readonly<Record<Manager, ReadonlySet<string>>> = {
+  npm: NPM_SUBCOMMANDS,
+  pnpm: PNPM_SUBCOMMANDS,
+  yarn: YARN_SUBCOMMANDS,
+  bun: BUN_SUBCOMMANDS,
+  cargo: CARGO_SUBCOMMANDS,
+  go: GO_SUBCOMMANDS,
+  uv: UV_SUBCOMMANDS,
+  poetry: POETRY_SUBCOMMANDS,
+}
+
+function isMetadataOption(token: string): boolean {
+  const name = token.split('=')[0]
+  return QUERY_FLAGS.has(name) || name === '--dry-run' || name === '--list' ||
+    name === '--listTests' || name === '--collect-only' || name === '--co'
+}
+
+function hasMetadataOption(tokens: readonly string[], from: number): boolean {
+  for (let index = from; index < tokens.length; index++) {
+    const token = stripBareQuotes(tokens[index])
+    if (token === '--') break
+    if (isMetadataOption(token)) return true
+  }
+  return false
+}
+
+function parseManagerSubcommand(tokens: readonly string[], from: number): { name: string; index: number } | undefined {
+  let index = from
+  while (index < tokens.length) {
+    const token = stripBareQuotes(tokens[index])
+    if (token === '--') return undefined
+    if (token.startsWith('-') && token !== '-') {
+      const name = token.split('=')[0]
+      if (isMetadataOption(token)) return undefined
+      if (token.includes('=')) {
+        if (!OPTION_VALUE_FLAGS.has(name) && !OPTION_BOOLEAN_FLAGS.has(name)) return undefined
+        index += 1
+        continue
+      }
+      if (OPTION_VALUE_FLAGS.has(token)) {
+        if (index + 1 >= tokens.length) return undefined
+        index += 2
+        continue
+      }
+      if (OPTION_BOOLEAN_FLAGS.has(token)) {
+        index += 1
+        continue
+      }
+      return undefined
+    }
+    return { name: exeName(tokens[index]), index }
+  }
+  return undefined
+}
+
+function validateInstallTail(tokens: readonly string[], from: number, requiredFirst?: readonly string[]): boolean {
+  let index = from
+  let first: string | undefined
+  let optionsEnded = false
+  while (index < tokens.length) {
+    const token = stripBareQuotes(tokens[index])
+    if (!optionsEnded && token === '--') {
+      optionsEnded = true
+      index += 1
+      continue
+    }
+    if (!optionsEnded && token.startsWith('-') && token !== '-') {
+      const name = token.split('=')[0]
+      if (isMetadataOption(token)) return false
+      if (token.includes('=')) {
+        if (!OPTION_VALUE_FLAGS.has(name) && !OPTION_BOOLEAN_FLAGS.has(name)) return false
+        index += 1
+        continue
+      }
+      if (OPTION_VALUE_FLAGS.has(token)) {
+        if (index + 1 >= tokens.length) return false
+        index += 2
+        continue
+      }
+      if (OPTION_BOOLEAN_FLAGS.has(token)) {
+        index += 1
+        continue
+      }
+      return false
+    }
+    if (first === undefined) first = exeName(tokens[index])
+    index += 1
+  }
+  return !requiredFirst || (first !== undefined && requiredFirst.includes(first))
+}
+
+function nextPositionalName(tokens: readonly string[], from: number): string | undefined {
+  let index = from
+  while (index < tokens.length) {
+    const token = stripBareQuotes(tokens[index])
+    if (token === '--') return undefined
+    if (token.startsWith('-') && token !== '-') {
+      if (token.includes('=')) {
+        index += 1
+      } else if (OPTION_VALUE_FLAGS.has(token)) {
+        index += 2
+      } else {
+        index += 1
+      }
+      continue
+    }
+    return exeName(tokens[index])
+  }
+  return undefined
+}
+
+export function verifiedManagerInvocation(
+  tokens: readonly string[],
+  hasRunner = false,
+): { manager: Manager; kind: 'install' | 'action' } | undefined {
+  const cmd = exeName(tokens[0] ?? '')
+  if (!Object.hasOwn(MANAGER_SUBCOMMAND_SETS, cmd)) return undefined
+  const manager = cmd as Manager
+  const managerSet = MANAGER_SUBCOMMAND_SETS[manager]
+  const sub = parseManagerSubcommand(tokens, 1)
+  if (!sub || !managerSet.has(sub.name)) return undefined
+  if (hasMetadataOption(tokens, sub.index + 1)) return undefined
+  if (INSTALL_SUBCOMMANDS[manager]?.has(sub.name)) {
+    const required = manager === 'uv' && sub.name === 'pip' ? ['install', 'sync'] :
+      manager === 'go' && sub.name === 'mod' ? ['download', 'tidy'] : undefined
+    return validateInstallTail(tokens, sub.index + 1, required)
+      ? { manager, kind: 'install' }
+      : undefined
+  }
+  if (hasRunner || SAFE_MANAGER_SUBCOMMANDS.has(sub.name) ||
+      (sub.name === 'run' && nextPositionalName(tokens, sub.index + 1) === 'build')) {
+    return { manager, kind: 'action' }
+  }
+  return undefined
+}
+
 export function extractVerifiedProjectFacts(command: string): VerifiedProjectFacts {
   const segments = tokenizeCommandSegments(command)
   if (segments.length === 0) return {}
 
   const facts: VerifiedProjectFacts = {}
+  const runners = new Set<NonNullable<VerifiedProjectFacts['runner']>>()
 
+  const runnerAllowed = segments.length === 1
   for (const tokens of segments) {
     const cmd = exeName(tokens[0])
-    const next = tokens.length > 1 ? exeName(tokens[1]) : undefined
-    const third = tokens.length > 2 ? exeName(tokens[2]) : undefined
-    const fourth = tokens.length > 3 ? exeName(tokens[3]) : undefined
-
-    if (cmd === 'npm' && next && NPM_SUBCOMMANDS.has(next)) {
-      facts.manager = 'npm'
-    } else if (cmd === 'pnpm' && next && PNPM_SUBCOMMANDS.has(next)) {
-      facts.manager = 'pnpm'
-    } else if (cmd === 'yarn' && next && YARN_SUBCOMMANDS.has(next)) {
-      facts.manager = 'yarn'
-    } else if (cmd === 'bun' && next && BUN_SUBCOMMANDS.has(next)) {
-      facts.manager = 'bun'
-    } else if (cmd === 'cargo' && next && CARGO_SUBCOMMANDS.has(next)) {
-      facts.manager = 'cargo'
-    } else if (cmd === 'go' && next && GO_SUBCOMMANDS.has(next)) {
-      facts.manager = 'go'
-    } else if (cmd === 'uv' && next && UV_SUBCOMMANDS.has(next)) {
-      facts.manager = 'uv'
-    } else if (cmd === 'poetry' && next && POETRY_SUBCOMMANDS.has(next)) {
-      facts.manager = 'poetry'
-    }
-
-    if (cmd === 'vitest' || cmd === 'jest' || cmd === 'pytest') {
-      facts.runner = cmd
-    } else if ((cmd === 'npx' || cmd === 'pnpx' || cmd === 'bunx') && (next === 'vitest' || next === 'jest')) {
-      facts.runner = next
-    } else if (cmd === 'bun') {
-      if (next === 'test') {
-        facts.runner = 'bun-test'
-      } else if (next === 'x' && (third === 'vitest' || third === 'jest')) {
-        facts.runner = third
-      }
-    } else if (cmd === 'node' && next === '--test') {
-      facts.runner = 'node-test'
-    } else if (cmd === 'cargo' && next === 'test') {
-      facts.runner = 'cargo-test'
-    } else if (cmd === 'go' && next === 'test') {
-      facts.runner = 'go-test'
-    } else if (cmd === 'pnpm' || cmd === 'yarn' || cmd === 'npm') {
-      if (next === 'vitest' || next === 'jest') {
-        facts.runner = next
-      } else if (next === 'exec') {
-        const target = third === '--' ? fourth : third
-        if (target === 'vitest' || target === 'jest') {
-          facts.runner = target
+    const sub = parsePositional(tokens, 1, OPTION_VALUE_FLAGS)
+    let runner: VerifiedProjectFacts['runner']
+    let runnerIndex = -1
+    if (runnerAllowed && !hasQueryFlag(tokens, 1)) {
+      if (RUNNER_NAMES.has(cmd)) {
+        runner = cmd as VerifiedProjectFacts['runner']
+        runnerIndex = 0
+      } else if (cmd === 'npx' || cmd === 'pnpx' || cmd === 'bunx') {
+        const target = parsePositional(tokens, 1, OPTION_VALUE_FLAGS)
+        if (target && RUNNER_NAMES.has(target.name)) {
+          runner = target.name as VerifiedProjectFacts['runner']
+          runnerIndex = target.index
+        }
+      } else if (cmd === 'bun') {
+        if (sub?.name === 'test') {
+          runner = 'bun-test'
+          runnerIndex = sub.index
+        } else if (sub?.name === 'x') {
+          const target = parsePositional(tokens, sub.index + 1, OPTION_VALUE_FLAGS)
+          if (target && RUNNER_NAMES.has(target.name)) {
+            runner = target.name as VerifiedProjectFacts['runner']
+            runnerIndex = target.index
+          }
+        }
+      } else if (cmd === 'node') {
+        if (isNodeTestCommand(tokens)) runner = 'node-test'
+      } else if (cmd === 'cargo' && sub?.name === 'test') {
+        runner = 'cargo-test'
+        runnerIndex = sub.index
+      } else if (cmd === 'go' && sub?.name === 'test') {
+        runner = 'go-test'
+        runnerIndex = sub.index
+      } else if (cmd === 'python' || cmd === 'python3' || cmd === 'py') {
+        let moduleIndex = -1
+        for (let index = 1; index < tokens.length; index++) {
+          const token = stripBareQuotes(tokens[index])
+          if (token === '-m') {
+            moduleIndex = index
+            break
+          }
+          if (token === '-W' || token === '-X' || token === '--check-hash-based-pycs') {
+            index++
+            continue
+          }
+          // Only skip options that cannot execute a script, select a module or exit early.
+          if (/^-[bBdEIOPqsSuvx]+$/.test(token) || /^-[WX].+/.test(token)) continue
+          if (cmd === 'py' && /^-3(?:\.\d+)?$/.test(token)) continue
+          break
+        }
+        if (moduleIndex > 0 && tokens[moduleIndex + 1] === 'pytest') {
+          runner = 'pytest'
+          runnerIndex = moduleIndex + 1
+        }
+      } else if (cmd === 'uv' || cmd === 'poetry' || cmd === 'pipx') {
+        if (sub?.name === 'run') {
+          const target = parsePositional(tokens, sub.index + 1, OPTION_VALUE_FLAGS)
+          if (target && RUNNER_NAMES.has(target.name)) {
+            runner = target.name as VerifiedProjectFacts['runner']
+            runnerIndex = target.index
+          }
+        }
+      } else if (cmd === 'pnpm' || cmd === 'yarn' || cmd === 'npm') {
+        if (sub && RUNNER_NAMES.has(sub.name)) {
+          runner = sub.name as VerifiedProjectFacts['runner']
+          runnerIndex = sub.index
+        } else if (sub && (sub.name === 'exec' || (sub.name === 'dlx' && cmd !== 'npm'))) {
+          const target = parsePositional(tokens, sub.index + 1, OPTION_VALUE_FLAGS)
+          if (target && RUNNER_NAMES.has(target.name)) {
+            runner = target.name as VerifiedProjectFacts['runner']
+            runnerIndex = target.index
+          }
         }
       }
-    } else if ((cmd === 'python' || cmd === 'python3') && next === '-m' && third === 'pytest') {
-      facts.runner = 'pytest'
-    } else if ((cmd === 'uv' || cmd === 'poetry') && next === 'run' && third === 'pytest') {
-      facts.runner = 'pytest'
+
+      if (runner && runnerIndex >= 0 && isListingRunner(runner, tokens, runnerIndex + 1)) runner = undefined
+      if (runner) runners.add(runner)
     }
+
+    const invocation = verifiedManagerInvocation(tokens, runner !== undefined)
+    if (invocation) facts.manager = invocation.manager
   }
 
+  if (runners.size === 1) facts.runner = [...runners][0]
   return facts
 }
 

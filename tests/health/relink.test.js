@@ -1,3 +1,7 @@
+import { createAdmissionTraceStore } from '../../dist/storage/admission-store.js'
+import { wrapBunDatabase } from '../../dist/storage/db.js'
+import { createMetricsBuffer, createMetricsStore } from '../../dist/storage/metrics-store.js'
+import { admissionEvent } from './admission-fixture.js'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -206,9 +210,23 @@ test('listRelinkCandidates and relinkProjectScope handle move, copy, FTS, and gr
     assert.equal(candidates[1].id, existingScope.id)
     assert.equal(candidates[1].existsOnDisk, true)
 
+    const sqlite = wrapBunDatabase(db)
+    const admission = createAdmissionTraceStore(sqlite)
+    const metrics = createMetricsBuffer(createMetricsStore(sqlite))
+    const sample = { scope: movedScope.id, latencyMs: 1, injected: false, estimatedTokens: 0, itemCount: 0 }
+    metrics.push(sample)
+    assert.equal(metrics.flush(), 1)
+    metrics.push(sample)
+    for (const { id } of [movedScope, existingScope]) {
+      admission.recordBatch([admissionEvent(id, priv.list(id, { limit: 1, offset: 0 }).items[0])])
+    }
     const moveRes = relinkProjectScope(db, { fromScopeId: movedScope.id, toScopeId: currentScope.id, toWorktree: newDir })
     assert.ok(moveRes)
     assert.equal(moveRes.mode, 'move')
+    assert.equal(metrics.flush(), 0)
+    assert.equal(db.query('SELECT count(*) AS n FROM retrieval_metrics').get().n, 0)
+    assert.deepEqual(admission.listRecent(movedScope.id), [])
+    assert.deepEqual(admission.listRecent(currentScope.id), [])
     assert.equal(moveRes.migratedMemories, 1)
     assert.equal(moveRes.migratedCheckpoints, 1)
     assert.equal(moveRes.removedOrphanProject, true)
@@ -219,6 +237,9 @@ test('listRelinkCandidates and relinkProjectScope handle move, copy, FTS, and gr
     const copyRes = relinkProjectScope(db, { fromScopeId: existingScope.id, toScopeId: currentScope.id, toWorktree: newDir })
     assert.ok(copyRes)
     assert.equal(copyRes.mode, 'copy')
+    assert.equal(admission.listRecent(existingScope.id).length, 1)
+    assert.deepEqual(admission.listRecent(currentScope.id), [])
+    assert.equal(db.query('SELECT count(*) AS n FROM admission_items').get().n, 1)
     assert.equal(copyRes.migratedMemories, 1)
     assert.equal(copyRes.migratedCheckpoints, 0)
     assert.equal(copyRes.removedOrphanProject, false)

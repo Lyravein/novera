@@ -17,7 +17,8 @@ import {
   recordLifecycleMarker,
 } from './diagnostics/logger.js'
 import { getPlatformMatrix, type DoctorControlsReason } from './diagnostics/platform.js'
-import { createApprovalService } from './privacy/approvals.js'
+import { createServerApprovals } from './privacy/server-approvals.js'
+import { createAdmissionTraceBuffer } from './retrieval/admission-trace.js'
 import { doctor, novera } from './rpc.js'
 import { resolveDataDir } from './storage/fs-guard.js'
 import { openStorage } from './storage/index.js'
@@ -100,11 +101,8 @@ export default Plugin.define({
           ? 'no-project-directory'
           : 'scope-unavailable'
     let controlServer: { close(): Promise<void> } | undefined
-    let lifecycle: {
-      dispose(): Promise<void>
-      activeExecutionCount(): number
-      eventStreamState(): 'active' | 'dead' | 'unavailable'
-    } | undefined
+    let lifecycle: Awaited<ReturnType<typeof attachLifecycleHooks>> | undefined
+    let flushOnClose: (() => void) | undefined
     let idleScheduler: IdleLearningScheduler | undefined
     let skillAdapter: Awaited<ReturnType<typeof attachSkillAdapter>> | undefined
     let runtimeDegradedCode: string | undefined
@@ -132,6 +130,16 @@ export default Plugin.define({
             logDiagnostic('skills', 'attach_failed', error)
             if (finding === 'ok') finding = 'skills unavailable'
           }
+        }
+        const traceBuffer = storage.admission && createAdmissionTraceBuffer(storage.admission)
+        const flushPendingRetrievalBuffers = (nowMs: number) => {
+          lifecycle?.flushPendingRetrievalBuffers()
+          storage.metrics?.pruneMetrics(scope.id, nowMs)
+        }
+        flushOnClose = () => {
+          const nowMs = Date.now()
+          flushPendingRetrievalBuffers(nowMs)
+          storage.admission?.pruneRetention(scope.id, nowMs)
         }
         const grants = storage.grants
         const listCatalogModels = async (): Promise<CatalogModelInfo[]> => {
@@ -200,6 +208,8 @@ export default Plugin.define({
               privateStore: storage.privateStore,
               isBusy: () => (lifecycle?.activeExecutionCount() ?? 0) > 0,
               leaseStore: storage.leases,
+              flushPendingRetrievalBuffers,
+              pruneAdmissionTrace: storage.admission?.pruneRetention,
               withMaintenanceTimeout: storage.withMaintenanceTimeout,
               onError: (code, err) => {
                 runtimeDegradedCode = `learning:${code}`.slice(0, 64)
@@ -210,6 +220,7 @@ export default Plugin.define({
         try {
           lifecycle = await attachLifecycleHooks({
             sessionPurge: storage.sessionPurge,
+            traceBuffer,
             ctx,
             scope,
             memory: storage.memory,
@@ -219,7 +230,7 @@ export default Plugin.define({
             learning: storage.learning,
             skills: storage.skills,
             metrics: storage.metrics,
-            refreshManualSkills: skillAdapter?.refreshManualSkills,
+            companionsReady: skillAdapter?.companionsReady ?? (() => false),
             onIdle: (reason) => idleScheduler?.schedule(reason),
             onDiagnostic: (component, code, err) => {
               runtimeDegradedCode = `${component}:${code}`.slice(0, 64)
@@ -246,26 +257,11 @@ export default Plugin.define({
                 withMaintenanceTimeout: storage.withMaintenanceTimeout,
               })
             : undefined
-          let skillsRoot: string | undefined
-          try {
-            skillsRoot = storage.skillsRootDir?.()
-          } catch {
-            skillsRoot = undefined
-          }
-          const approvals = createApprovalService({
-            privateStore: storage.privateStore,
-            grants,
-            backup: storage.backupStore,
-            continuity: storage.continuity,
-            learning: storage.learning,
-            skills: storage.skills,
-            metrics: storage.metrics,
-            skillsRootDir: storage.skillsRootDir,
-            skillsRoot,
+          const approvals = createServerApprovals(storage, {
+            traceBuffer,
+            onScopeMutated: lifecycle?.invalidateScope,
             dataDir,
             getInstalledManualSkills: skillAdapter?.getInstalledManualSkills,
-            listProjects: storage.listProjects,
-            relinkScope: storage.relinkScope,
             worktree: scope.directory,
           })
           controlServer = await startLocalControlServer({
@@ -302,16 +298,23 @@ export default Plugin.define({
         } finally {
           idleScheduler?.dispose()
           try {
-            await skillAdapter?.dispose()
+            await lifecycle?.dispose()
           } finally {
             try {
-              await lifecycle?.dispose()
+              await controlServer?.close()
             } finally {
               try {
-                await controlServer?.close()
+                // Companion revalidation needs the skill adapter until the final flush completes.
+                if (flushOnClose) storage.withMaintenanceTimeout?.(flushOnClose)
+              } catch {
+                logDiagnostic('storage', 'retrieval_flush_failed')
               } finally {
                 try {
-                  storage.close()
+                  try {
+                    await skillAdapter?.dispose()
+                  } finally {
+                    storage.close()
+                  }
                 } finally {
                   activeSetupCount = Math.max(0, activeSetupCount - 1)
                   if (logConfigured && activeSetupCount === 0) {

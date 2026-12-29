@@ -1,5 +1,6 @@
+import type { AdmissionDecision } from '../storage/admission-types.js'
 import { validateMemoryBody } from '../privacy/filter.js'
-import type { SkillStore } from '../storage/skill-store.js'
+import type { SkillStore, SkillCompanionRecord } from '../storage/skill-store.js'
 import { fingerprintContent, type InstalledSkillRef } from './validator.js'
 
 /**
@@ -57,20 +58,29 @@ export function selectCompanionLines(deps: {
   scope: string
   queryTerms: readonly string[]
   maxChars: number
+  duplicate?: (body: string) => boolean
+  onFiltered?: (id: string, reason: AdmissionDecision) => void
+  onSelected?: (record: SkillCompanionRecord) => void
 }): string[] {
   if (deps.maxChars <= 0 || deps.queryTerms.length === 0) return []
   const querySet = new Set(deps.queryTerms.map((t) => t.toLowerCase()))
   const active = deps.store.listCompanions(deps.scope, { statuses: ['active'], limit: 30 })
 
   for (const comp of active) {
+    if (comp.scope !== deps.scope || comp.status !== 'active') continue
     const idTokens = comp.targetSkillId.toLowerCase().match(/[a-z0-9_-]{2,32}/g) ?? []
     const matches =
       idTokens.some((tok) => querySet.has(tok)) ||
       comp.triggerTerms.some((term) => querySet.has(term.toLowerCase()))
-    if (!matches) continue
+    if (!matches) { deps.onFiltered?.(comp.id, 'filtered_coverage'); continue }
+    if (deps.duplicate?.(comp.guidance)) { deps.onFiltered?.(comp.id, 'filtered_duplicate'); continue }
     const line = `- [skill-companion/${comp.targetSkillId}] ${comp.guidance}`
     const checked = validateMemoryBody(line)
-    if (!checked.ok || line.length > deps.maxChars) continue
+    if (!checked.ok || line.length > deps.maxChars) {
+      deps.onFiltered?.(comp.id, checked.ok ? 'filtered_budget' : 'filtered_grant')
+      continue
+    }
+    deps.onSelected?.(comp)
     return [line]
   }
   return []

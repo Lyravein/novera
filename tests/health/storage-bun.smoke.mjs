@@ -38,6 +38,15 @@ try {
 
   const listed = storage.privateStore.list(scope.id, { limit: 10, offset: 0 })
   assert.equal(listed.total, 1)
+  assert.equal(listed.items[0].opaqueId, saved.opaqueId)
+  const store = storage.privateStore
+  assert.ok(store.runImmediate(() => store.forget(scope.id, saved.fact)))
+  const next = store.runImmediate(() => store.remember(scope.id, { kind: 'note', body: 'Next fixture' }))
+  assert.equal(next.id, saved.id)
+  assert.match(next.opaqueId, /^m_[0-9a-f]{10}$/)
+  assert.notEqual(next.opaqueId, saved.opaqueId)
+  assert.equal(store.resolveByOpaqueId(scope.id, saved.opaqueId), undefined)
+  assert.deepEqual(store.resolveByOpaqueId(scope.id, next.opaqueId), next)
 
   // Verify backups directory, skills directory, and pre-restore snapshot work cross-platform
   const backupsDir = storage.backupStore.backupsDir()

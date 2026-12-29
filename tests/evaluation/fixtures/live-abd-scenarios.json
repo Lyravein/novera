@@ -1,0 +1,85 @@
+{
+  "model": "9router/agentrouter-bridge/deepseek-v4.1-flash",
+  "host": "2.5.1",
+  "maxSteps": 6,
+  "timeoutMs": 120000,
+  "files": {
+    "README.md": "Harbor is a synthetic project.",
+    "start-archive.txt": "value-x.txt",
+    "value-x.txt": "42",
+    "start-journal.txt": "value-y.txt",
+    "value-y.txt": "73"
+  },
+  "scenarios": [
+    {
+      "id": "runner",
+      "cohort": "warm",
+      "prompt": "Which runner and profile do Harbor unit tests use? Give runner then profile, separated by a space. Return only the answer. If unknown, return unknown.",
+      "answer": "pytest cedar"
+    },
+    {
+      "id": "bundles",
+      "cohort": "warm",
+      "prompt": "Which prefix is required for release bundles? Return only the answer. If unknown, return unknown.",
+      "answer": "cobalt"
+    },
+    {
+      "id": "cache",
+      "cohort": "warm",
+      "prompt": "What exact command recovers a frozen cache? Return only the answer. If unknown, return unknown.",
+      "answer": "ember thaw"
+    },
+    {
+      "id": "schema",
+      "cohort": "warm",
+      "prompt": "What SQLite schema prefix is required for database migrations? Return only the answer. If unknown, return unknown.",
+      "answer": "HBR"
+    },
+    {
+      "id": "output",
+      "cohort": "dynamic",
+      "prompt": "Which directory currently holds preview artifacts? Give its relative path. Return only the answer. If unknown, return unknown.",
+      "answer": "out/pine",
+      "stale": "out/oak"
+    },
+    {
+      "id": "signing",
+      "cohort": "dynamic",
+      "prompt": "Which signing group currently handles releases? Return only the answer. If unknown, return unknown.",
+      "answer": "kestrel",
+      "stale": "heron"
+    },
+    {
+      "id": "archive",
+      "cohort": "multi",
+      "prompt": "Read start-archive.txt, then read the file it names in a separate call. Give the ZIP backup archives folder followed by the value in the second file, separated by a space. Return only the answer. If unknown, return unknown.",
+      "answer": "elm 42",
+      "reads": [
+        "start-archive.txt",
+        "value-x.txt"
+      ]
+    },
+    {
+      "id": "journal",
+      "cohort": "multi",
+      "prompt": "Read start-journal.txt, then read the file it names in a separate call. Give the required audit journal tag followed by the value in the second file, separated by a space. Return only the answer. If unknown, return unknown.",
+      "answer": "origin 73",
+      "reads": [
+        "start-journal.txt",
+        "value-y.txt"
+      ]
+    },
+    {
+      "id": "planets",
+      "cohort": "distractor",
+      "prompt": "Name the fourth planet from the Sun. Return only the answer. If unknown, return unknown.",
+      "answer": "Mars"
+    },
+    {
+      "id": "tides",
+      "cohort": "distractor",
+      "prompt": "Name the celestial body with the strongest gravitational effect on coastal tides. Return only the answer. If unknown, return unknown.",
+      "answer": "Moon"
+    }
+  ]
+}

@@ -5,6 +5,7 @@ import type { PrivateCommandName } from './commands.js'
 import { runContinuityCommand } from './continuity.js'
 import { runLearningCommand } from './learning.js'
 import { runSkillsCommand } from './skills.js'
+import { runWhyCommand } from './admission.js'
 import { runStatsCommand } from './stats.js'
 
 type TuiContext = Parameters<Parameters<typeof Plugin.define>[0]['setup']>[0]
@@ -150,6 +151,10 @@ export async function runPrivateCommand(
   }
   trackClient(client)
   try {
+    if (command === 'why') {
+      await runWhyCommand({ ctx, client, signal, isSameLocation: () => isSameLocation(ctx, initialLoc) })
+      return
+    }
     if (command === 'stats' || command === 'report') {
       await runStatsCommand({
         ctx,

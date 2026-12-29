@@ -1,12 +1,15 @@
 import argparse
 import json
 import os
+import re
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from contextlib import closing
 from pathlib import Path
 
 repo = Path(__file__).resolve().parents[2]
@@ -245,18 +248,31 @@ export default Plugin.define({
 
 
 def make_model_handler(requests_log, actions):
+    initial = None
+
     class ModelHandler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
         def do_POST(self):
+            nonlocal initial
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-            raw = json.dumps(body)
-            requests_log.append({
-                'model': body.get('model'),
-                'message_roles': [m.get('role') for m in body.get('messages', [])],
-                'raw': raw,
-            })
+            if body.get('tools'):
+                blocks = []
+                for message in body.get('messages', []):
+                    if message.get('role') != 'system':
+                        continue
+                    content = message['content']
+                    texts = [content] if isinstance(content, str) else [part.get('text', '') for part in content]
+                    for text in texts:
+                        blocks.extend(re.findall(r'<novera-reference [^>]+>.*?</novera-reference>', text, re.S))
+                if not requests_log and len(blocks) == 1:
+                    initial = blocks[0].encode()
+                requests_log.append({
+                    'count': len(blocks),
+                    'same': len(blocks) == 1 and blocks[0].encode() == initial,
+                    'seeded': any('manager: pnpm' in block for block in blocks),
+                })
 
             action = actions.pop(0) if actions else 'ok'
             tool_call = None
@@ -335,7 +351,7 @@ def run_audit(report_out: Path | None = None) -> dict:
         proj = home / 'proj'
         bin_dir = home / 'bin'
         bin_dir.mkdir()
-        for stub in ['pytest']:
+        for stub in ['pytest', 'pnpm']:
             p = bin_dir / stub
             p.write_text('#!/bin/sh\nexit 0\n')
             p.chmod(0o755)
@@ -352,6 +368,12 @@ def run_audit(report_out: Path | None = None) -> dict:
             OPENCODE_DISABLE_AUTOUPDATE='true',
             NOVERA_AUDIT_LOG=str(audit_log),
         )
+        if binary := os.environ.get('NOVERA_OPENCODE_BIN'):
+            host = Path(binary)
+            if not (host.is_absolute() and host.name == 'opencode' and host.is_file() and os.access(host, os.X_OK)
+                    and os.pathsep not in binary):
+                raise ValueError('NOVERA_OPENCODE_BIN must be an absolute path to an executable named opencode')
+            env['PATH'] = os.pathsep.join([str(bin_dir), str(host.parent), '/usr/bin', '/bin'])
 
         proj.mkdir(parents=True, exist_ok=True)
         subprocess.run(['git', 'init', '-q', proj], env=env, check=True)
@@ -445,22 +467,35 @@ def run_audit(report_out: Path | None = None) -> dict:
                     'permissions': [{'action': '*', 'resource': '*', 'effect': 'allow'}],
                 })['data']['id']
 
+                # Seed a real match. The first tool adds a second match during this same turn.
+                api('post', f'/api/session/{sess_1}/shell', {'command': 'pnpm run build'})
+
+                def has_fact(fact):
+                    with closing(sqlite3.connect(home / '.local/share/novera/novera.db', timeout=0.05)) as db:
+                        return db.execute('SELECT 1 FROM memories WHERE active=1 AND fact=?', (fact,)).fetchone()
+
+                wait_until(lambda: has_fact('manager'))
                 # 1. Multi-tool turn: triggers prompt -> context (user) -> tool.execute.after -> context (tool) -> experimental.idle
                 local_actions.append('run_pytest')
                 local_actions.append('run_failing_tool')
-                api('post', f'/api/session/{sess_1}/prompt', {'text': 'Run pytest and check missing file'})
+                api('post', f'/api/session/{sess_1}/prompt', {'text': 'Check pnpm manager and pytest runner then read missing file'})
                 api('post', f'/api/experimental/session/{sess_1}/wait', {})
 
                 wait_until(lambda: any(e['kind'] == 'hook.experimental.idle' and e['sessionID'] == sess_1 for e in read_events()))
+                wait_until(lambda: has_fact('runner'))
+                first_turn = local_requests.copy()
+                assert len(first_turn) == 3 and all(r['count'] == 1 and r['seeded'] for r in first_turn), first_turn
+                assert all(r['same'] for r in first_turn), first_turn
 
                 # 2. Shell success and failure events
                 api('post', f'/api/session/{sess_1}/shell', {'command': 'pytest'})
                 api('post', f'/api/session/{sess_1}/shell', {'command': 'exit 1'})
-                wait_until(lambda: len([e for e in read_events() if e['kind'] == 'event.session.shell.ended']) >= 2)
+                wait_until(lambda: len([e for e in read_events() if e['kind'] == 'event.session.shell.ended']) >= 3)
 
                 # 3. Second turn + session revert stage/commit
                 turn2 = api('post', f'/api/session/{sess_1}/prompt', {'text': 'Second turn for revert'})
                 api('post', f'/api/experimental/session/{sess_1}/wait', {})
+                assert len(local_requests) == 4 and local_requests[-1]['count'] == 0, local_requests
                 prompt_events = [e for e in read_events() if e['kind'] == 'hook.prompt' and e['sessionID'] == sess_1]
                 assert len(prompt_events) >= 2, prompt_events
                 revert_msg_id = prompt_events[-1]['messageID']
@@ -524,6 +559,8 @@ def run_audit(report_out: Path | None = None) -> dict:
 
         report = {
             'opencodeVersion': '2.5.1',
+            'frozenReferences': first_turn,
+            'nextTurnReferences': local_requests[3]['count'],
             'hookSequenceSample': [e['kind'] for e in events],
             'promptHook': prompt_events[0],
             'contextHookInitial': context_events[0],
@@ -550,6 +587,7 @@ def run_audit(report_out: Path | None = None) -> dict:
             report_out.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
 
         print('PASS: prompt hook shape verified')
+        print('PASS: one identical system reference across two tool continuations, cleared on next turn')
         print('PASS: context hook initial (trailingRole=user) & continuation (trailingRole=tool) verified')
         print('PASS: tool.execute.after & session.shell.ended verified')
         print('PASS: ctx.vcs get & status availability verified')

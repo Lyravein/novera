@@ -1,5 +1,6 @@
 import type { Plugin } from '@opencode/plugin/tui'
-import { createSignal, onCleanup, onMount } from 'solid-js'
+import { readOwnerPanel } from './admission.js'
+import { createEffect, createSignal, onCleanup, onMount } from 'solid-js'
 import { openControls } from './controls.js'
 
 type TuiContext = Parameters<Parameters<typeof Plugin.define>[0]['setup']>[0]
@@ -71,38 +72,55 @@ export function NoveraPanelView(props: {
   const [stats, setStats] = createSignal<PanelStatsSummary | undefined>(undefined)
   const [loading, setLoading] = createSignal(true)
 
-  onMount(() => {
-    props.onRefreshHealth?.()
+  const [summary, setSummary] = createSignal<string>()
+  onMount(() => props.onRefreshHealth?.())
+  createEffect(() => {
+    const location = JSON.stringify(props.ctx.location)
+    const status = props.status()
+    setStats(undefined)
+    setSummary(undefined)
+    setLoading(false)
+    if (!status.ready || status.controls !== 'local-only' || status.storage !== 'ready') return
     let disposed = false
-    const ac = new AbortController()
-    const timer = setTimeout(() => ac.abort(), 3000)
-
-    void (async () => {
+    let request: AbortController | undefined
+    const current = () => !disposed && JSON.stringify(props.ctx.location) === location && props.status() === status
+    async function refresh() {
+      if (request || disposed) return
+      const ac = new AbortController()
+      request = ac
+      const timer = setTimeout(() => ac.abort(), 3000)
+      let updated = false
       try {
         const client = await openControls(props.ctx, ac.signal)
         if (!client) return
-        if (disposed || ac.signal.aborted) {
-          client.close()
-          return
-        }
         try {
-          const res = await client.request<PanelStatsSummary>('read.stats', { scopeKind: 'project' }, ac.signal)
-          if (res.ok && !disposed && !ac.signal.aborted) setStats(res.data)
-        } finally {
-          client.close()
-        }
+          const page = await readOwnerPanel<PanelStatsSummary>(client, ac.signal, current)
+          if (!page || !current() || ac.signal.aborted) return
+          setStats(page.stats)
+          setSummary(page.summary)
+          updated = true
+        } finally { client.close() }
       } catch {
-        // Keep panel usable even when private controls are locked or unavailable.
+        // Losing the owner channel invalidates both private snapshots.
       } finally {
         clearTimeout(timer)
-        if (!disposed) setLoading(false)
+        request = undefined
+        if (!disposed) {
+          setLoading(false)
+          if (!updated) { setStats(undefined); setSummary(undefined) }
+        }
       }
-    })()
-
+    }
+    setLoading(true)
+    void refresh()
+    const interval = setInterval(() => {
+      if (current()) void refresh()
+      else { setStats(undefined); setSummary(undefined); request?.abort() }
+    }, 3000)
     onCleanup(() => {
       disposed = true
-      clearTimeout(timer)
-      ac.abort()
+      clearInterval(interval)
+      request?.abort()
     })
   })
 
@@ -144,7 +162,8 @@ export function NoveraPanelView(props: {
       </box>
       <text>{projectLine()}</text>
       <text>{retrievalLine()}</text>
-      <text>Commands: /novera help | remember | memory | handoff | resume | skills | stats | settings | backup | doctor</text>
+      <text>Admission: {summary() ?? 'unavailable'}</text>
+      <text>Commands: /novera help | remember | memory | handoff | resume | skills | why | stats | settings | backup | doctor</text>
       <text>Run /novera panel again or press Esc to close.</text>
     </box>
   )

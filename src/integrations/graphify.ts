@@ -18,8 +18,7 @@ type IndexedNode = {
 }
 
 type CachedGraph = {
-  mtimeMs: number
-  size: number
+  revision: string
   status: GraphifyStatus
   nodes: IndexedNode[]
 }
@@ -43,14 +42,15 @@ function loadGraph(worktree: string): CachedGraph | undefined {
   }
   let stat: ReturnType<typeof lstatSync>
   try {
+    if (lstatSync(join(worktree, 'graphify-out')).isSymbolicLink()) return undefined
     stat = lstatSync(graphFile)
   } catch {
     return undefined
   }
+  const revision = [stat.ino, stat.ctimeMs, stat.mtimeMs, stat.size].join(':')
   if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_GRAPH_BYTES) {
     const invalidEntry: CachedGraph = {
-      mtimeMs: stat.mtimeMs,
-      size: stat.size,
+      revision,
       status: { available: false, reason: 'invalid', nodeCount: 0, edgeCount: 0, communityCount: 0 },
       nodes: [],
     }
@@ -58,7 +58,7 @@ function loadGraph(worktree: string): CachedGraph | undefined {
     return invalidEntry
   }
   const hit = cache.get(graphFile)
-  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+  if (hit && hit.revision === revision) {
     return hit
   }
 
@@ -118,8 +118,7 @@ function loadGraph(worktree: string): CachedGraph | undefined {
     }))
 
     const entry: CachedGraph = {
-      mtimeMs: stat.mtimeMs,
-      size: stat.size,
+      revision,
       status: {
         available: nodes.length > 0,
         reason: nodes.length > 0 ? 'ready' : 'invalid',
@@ -133,14 +132,18 @@ function loadGraph(worktree: string): CachedGraph | undefined {
     return entry
   } catch {
     const invalidEntry: CachedGraph = {
-      mtimeMs: stat.mtimeMs,
-      size: stat.size,
+      revision,
       status: { available: false, reason: 'invalid', nodeCount: 0, edgeCount: 0, communityCount: 0 },
       nodes: [],
     }
     cache.set(graphFile, invalidEntry)
     return invalidEntry
   }
+}
+
+export function graphifyRevision(worktree: string) {
+  const graph = loadGraph(worktree)
+  return graph?.status.available ? graph.revision : undefined
 }
 
 export function inspectGraphifyStatus(worktree?: string): GraphifyStatus {
@@ -162,6 +165,9 @@ export function queryGraphifySummary(
   worktree: string | undefined,
   queryTerms: readonly string[],
   maxChars: number,
+  onSelected?: (revision: string) => void,
+  duplicate?: (body: string) => boolean,
+  onFiltered?: (reason: 'filtered_duplicate' | 'filtered_budget' | 'filtered_coverage') => void,
 ): string[] {
   if (!worktree || maxChars <= 0 || queryTerms.length === 0) return []
   const loaded = loadGraph(worktree)
@@ -179,6 +185,7 @@ export function queryGraphifySummary(
     }
     if (hits > 0) scored.push({ node, hits })
   }
+  if (!scored.length) onFiltered?.('filtered_coverage')
   scored.sort((a, b) => b.hits - a.hits || b.node.neighbors.length - a.node.neighbors.length)
 
   const lines: string[] = []
@@ -187,12 +194,14 @@ export function queryGraphifySummary(
     if (lines.length >= 2) break
     const suffix = node.neighbors.length > 0 ? ` (neighbors: ${node.neighbors.join(', ')})` : ''
     const line = `- [graphify/module] ${node.label}${suffix}`
+    if (lines.includes(line) || duplicate?.(node.label)) { onFiltered?.('filtered_duplicate'); continue }
     const checked = validateMemoryBody(line)
     if (!checked.ok) continue
     const nextLen = total + (lines.length > 0 ? 1 : 0) + line.length
-    if (nextLen > maxChars) continue
+    if (nextLen > maxChars) { onFiltered?.('filtered_budget'); continue }
     lines.push(line)
     total = nextLen
   }
+  if (lines.length) onSelected?.(loaded.revision)
   return lines
 }

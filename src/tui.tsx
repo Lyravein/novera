@@ -192,6 +192,10 @@ export default Plugin.define({
           run: () => run('help'),
         },
         {
+          id: 'novera.why', title: 'Novera: Explain context selection', palette: true,
+          run: () => run('why'),
+        },
+        {
           id: 'novera.panel', title: 'Novera: Toggle Panel', palette: true,
           run: () => run('panel'),
         },
