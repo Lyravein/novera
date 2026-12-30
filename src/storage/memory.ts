@@ -1,3 +1,5 @@
+import { purgeFactSessionCards } from './purge-hygiene.js'
+import { reconcileTypedClaims } from './claims-store.js'
 import { purgeFactDecisions } from './admission-store.js'
 import { wrapBunDatabase } from './db.js'
 import type { Database } from 'bun:sqlite'
@@ -192,6 +194,9 @@ export function scopedMemory(db: Database) {
               [scope, fact, nextStatus, incomingEpistemic, typedKey, fingerprint],
             )
           }
+          if (claimTable && revision >= latest && typedKeyFor(fact)) {
+            reconcileTypedClaims(sqlite, scope, typedKeyFor(fact)!)
+          }
           db.run(`INSERT OR IGNORE INTO evidence SELECT scope,?,id FROM memories
             WHERE scope=? AND fact=? AND revision=? AND body=?`, [source, scope, fact, revision, body])
           const active = db.query<{ id: number }, [string, string]>(
@@ -211,6 +216,7 @@ export function scopedMemory(db: Database) {
     }
 
     const forget = db.transaction((fact: Fact) => {
+      purgeFactSessionCards(sqlite, scope, fact)
       purgeFactDecisions(sqlite, scope, fact)
       db.run(`INSERT OR IGNORE INTO exclusions SELECT scope,source FROM pending
         WHERE scope=? AND fact=?`, [scope, fact])

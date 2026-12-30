@@ -4,7 +4,7 @@ import { auxiliaryId, sessionDigest, type AdmissionEventDraft, type AdmissionIte
   type AdmissionTrigger, type AbstainReason } from '../storage/admission-types.js'
 import type { SqliteDb } from '../storage/db.js'
 import { GLOBAL_SCOPE, isValidScope } from '../storage/scope.js'
-import { finalizeSourceAuthority, sourcePermissionChecks, sourcesAuthorityStamp, sourcesContentCurrent, sourcesGeneration, type ReferenceSource, type SourceStores } from './reference-sources.js'
+import { finalizeSourceAuthority, sourcePermissionChecks, sourcesAuthorityStamp, sourcesContentCurrent, sourcesGeneration, sourcesUnexpired, type ReferenceSource, type SourceStores } from './reference-sources.js'
 
 export * from '../storage/admission-types.js'
 export type AdmissionTraceBuffer = ReturnType<typeof createAdmissionTraceBuffer>
@@ -86,7 +86,7 @@ function cloneSources(sources: readonly ReferenceSource[]): ReferenceSource[] {
           opaqueId: source.opaqueId, revision: source.revision, signature: source.signature }
       case 'checkpoint':
         return { surface: 'checkpoint', scope: source.scope, dataClass: source.dataClass, id: source.id,
-          revision: source.revision, signature: source.signature,
+          revision: source.revision, signature: source.signature, expiresAt: source.expiresAt,
           activeRefs: source.activeRefs.map(ref => ({ ...ref })) }
       case 'proactive':
         return { surface: 'proactive', scope: source.scope, dataClass: source.dataClass, id: source.id,
@@ -137,7 +137,7 @@ function createSourceValidator(stores: SourceStores, params: ValidatorParams, so
       const authority = finalizeSourceAuthority(stores, checkInput, {
         stamp, blocked, checks, nowMs: finalNow,
       })
-      if (current && before === after && !authority.mutated && authority.allowed.every(Boolean)) return true
+      if (current && sourcesUnexpired(safeSources, authority.freshNow) && before === after && !authority.mutated && authority.allowed.every(Boolean)) return true
       if (!(authority.stampChanged && retry === 0 && !blocked())) return false
     }
     return false

@@ -1,3 +1,6 @@
+import { purgeAuxiliaryDecision } from './admission-store.js'
+import { wrapBunDatabase } from './db.js'
+import { purgeFtsShadowTables } from './purge-hygiene.js'
 import { randomUUID } from 'node:crypto'
 import type { Database } from 'bun:sqlite'
 import { createProcedureOps } from './learning-procedures.js'
@@ -367,10 +370,17 @@ export function createLearningStore(db: Database) {
       'DELETE FROM episodes WHERE scope=? AND created_at < ?',
       [scope, cutoff90],
     ).changes
+    const expired = db.query<{ id: string }, [string, string, number, number]>(
+      `SELECT id FROM checkpoints WHERE scope=? AND worktree=? AND ((status='completed' AND updated_at < ?)
+        OR (card_kind='session_card' AND expires_at<=?))`,
+    ).all(scope, worktree, cutoff30, nowMs)
+    for (const row of expired) purgeAuxiliaryDecision(wrapBunDatabase(db), scope, 'checkpoint', row.id)
     const purgedCheckpoints = db.run(
-      "DELETE FROM checkpoints WHERE scope=? AND worktree=? AND status='completed' AND updated_at < ?",
-      [scope, worktree, cutoff30],
+      `DELETE FROM checkpoints WHERE scope=? AND worktree=? AND ((status='completed' AND updated_at < ?)
+        OR (card_kind='session_card' AND expires_at<=?))`,
+      [scope, worktree, cutoff30, nowMs],
     ).changes
+    if (purgedCheckpoints) purgeFtsShadowTables(wrapBunDatabase(db))
     const purgedNotices = db.run(
       'DELETE FROM proactive_notices WHERE scope=? AND created_at < ?',
       [scope, cutoff30],

@@ -1,3 +1,5 @@
+import { purgeFactSessionCards } from './purge-hygiene.js'
+import { createClaimsStore, reconcileTypedClaims } from './claims-store.js'
 import { purgeFactDecisions } from './admission-store.js'
 import { randomUUID } from 'node:crypto'
 import type { Database } from 'bun:sqlite'
@@ -364,7 +366,10 @@ export function createPrivateStore(db: Database) {
       const current = getByFact(scope, fact)
       if (!current) return undefined
       const nextRevision = current.revision + 1
-      if (redactPrevious) db.exec('PRAGMA secure_delete=ON')
+      if (redactPrevious) {
+        db.exec('PRAGMA secure_delete=ON')
+        purgeFactSessionCards(sqlite, scope, fact)
+      }
       purgeFactDecisions(sqlite, scope, fact)
       db.run('UPDATE memories SET active=0 WHERE scope=? AND fact=? AND active=1', [scope, fact])
       const result = db.run(
@@ -391,7 +396,9 @@ export function createPrivateStore(db: Database) {
       // An owner edit pins the content without changing its provenance or
       // claiming that the edited value has been independently verified.
       writeClaim(scope, fact, current.epistemicClass, current.status === 'conflicted' ? 'active' : current.status, nowMs, true)
-      if (current.origin === 'explicit-user') {
+      if (current.fact.startsWith('assert:') && current.typedKey) {
+        reconcileTypedClaims(sqlite, scope, current.typedKey)
+      } else if (current.origin === 'explicit-user') {
         const decision = parseExplicitDecision(current.kind, body)
         if (decision) retireConflictingAutomaticFacts(sqlite, scope, decision.fact, decision.value, true)
       }
@@ -404,6 +411,7 @@ export function createPrivateStore(db: Database) {
     const exists = db.query('SELECT 1 FROM memories WHERE scope=? AND fact=? LIMIT 1').get(scope, fact)
     if (!exists) return false
     db.exec('PRAGMA secure_delete=ON')
+    purgeFactSessionCards(sqlite, scope, fact)
     purgeFactDecisions(sqlite, scope, fact)
     db.run(
       'INSERT OR IGNORE INTO exclusions SELECT scope, source FROM pending WHERE scope=? AND fact=?',
@@ -517,7 +525,13 @@ export function createPrivateStore(db: Database) {
     }
   }
 
+  function rememberStructured(scope: string, input: { typedKey: string; value: string }, nowMs = Date.now()): PrivateMemoryItem {
+    const claim = createClaimsStore(sqlite).assertStructuredClaim(scope, input, nowMs)
+    return getByFact(scope, claim.fact)!
+  }
+
   return {
+    rememberStructured,
     changeStamp,
     scopeRevision,
     list,

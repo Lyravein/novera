@@ -220,6 +220,7 @@ export default Plugin.define({
           : undefined
         try {
           lifecycle = await attachLifecycleHooks({
+            claims: storage.claims,
             sessionPurge: storage.sessionPurge,
             traceBuffer,
             ctx,

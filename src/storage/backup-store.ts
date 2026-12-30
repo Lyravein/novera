@@ -1,3 +1,4 @@
+import { reconcileScopeTypedClaims } from './claims-store.js'
 import { purgeScopeDecisions } from './admission-store.js'
 import type { Database } from 'bun:sqlite'
 import { wrapBunDatabase } from './db.js'
@@ -302,6 +303,7 @@ export function createBackupStore(
     }
 
     reconcileExplicitDecisions(wrapBunDatabase(db), scope)
+    reconcileScopeTypedClaims(wrapBunDatabase(db), scope)
     db.run('DELETE FROM pending WHERE scope=?', [scope])
     db.run('INSERT INTO generations VALUES(?,1) ON CONFLICT(scope) DO UPDATE SET epoch=epoch+1', [scope])
     db.exec("INSERT INTO memory_fts(memory_fts) VALUES('integrity-check')")

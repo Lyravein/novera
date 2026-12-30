@@ -1,3 +1,4 @@
+import { createClaimsStore } from './claims-store.js'
 import { createAdmissionTraceStore } from './admission-store.js'
 import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, renameSync, rmSync, unlinkSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -450,6 +451,7 @@ export async function openStorage() {
     db: activeDb ? wrapBunDatabase(activeDb) : undefined,
     close,
     memory: activeDb ? scopedMemory(activeDb) : undefined,
+    claims: activeDb ? createClaimsStore(wrapBunDatabase(activeDb)) : undefined,
     privateStore: activeDb ? createPrivateStore(activeDb) : undefined,
     grants: activeDb ? createGrantStore(activeDb) : undefined,
     continuity: activeDb ? createContinuityStore(activeDb) : undefined,

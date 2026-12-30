@@ -65,12 +65,18 @@ function verifiedAutomaticPredicate(db: SqliteDb): string {
     : "mm.fact IS NOT NULL AND mm.origin='verified-project' AND mm.updated_at=0"
 }
 
+function legacyDecisionPredicate(db: SqliteDb): string {
+  return hasMemoryClaims(db) ? `AND NOT EXISTS (SELECT 1 FROM memory_claims tc
+    WHERE tc.scope=m.scope AND tc.fact=m.fact AND tc.typed_key IS NOT NULL
+      AND m.fact='assert:' || tc.typed_key)` : ''
+}
+
 export function findExplicitDecision(db: SqliteDb, scope: string, fact: string): ExplicitDecision | undefined {
   if (!hasMemoryMeta(db)) return undefined
   const rows = db.query<{ body: string }, [string, string]>(
     `SELECT m.body FROM memories m
      JOIN memory_meta mm ON mm.scope=m.scope AND mm.fact=m.fact
-     WHERE m.scope=? AND m.active=1 AND ${explicitUserPredicate(db)} AND mm.kind='decision'
+     WHERE m.scope=? AND m.active=1 AND ${explicitUserPredicate(db)} AND mm.kind='decision' ${legacyDecisionPredicate(db)}
        AND instr(m.body, ?) > 0`,
   ).all(scope, `${fact}:`)
   for (const row of rows) {
@@ -141,7 +147,7 @@ export function reconcileExplicitDecisions(db: SqliteDb, scope: string): boolean
   const rows = db.query<{ body: string }, [string]>(
     `SELECT DISTINCT m.body FROM memories m
      JOIN memory_meta mm ON mm.scope=m.scope AND mm.fact=m.fact
-     WHERE m.scope=? AND m.active=1 AND ${explicitUserPredicate(db)} AND mm.kind='decision'`,
+     WHERE m.scope=? AND m.active=1 AND ${explicitUserPredicate(db)} AND mm.kind='decision' ${legacyDecisionPredicate(db)}`,
   ).all(scope)
   const seen = new Set<string>()
   let changed = false

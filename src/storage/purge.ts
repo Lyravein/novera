@@ -206,6 +206,7 @@ export function purgeSessionArtifacts(db: SqliteDb, scope: string, sessionId: st
   const counts = db.runImmediate(() => {
     purgeSessionDecisions(db, scope, sessionId)
     const deletedCheckpoints = db.run('DELETE FROM checkpoints WHERE scope=? AND session_id=?', params).changes
+    if (deletedCheckpoints) purgeFtsShadowTables(db)
     const deletedEpisodes = db.run('DELETE FROM episodes WHERE scope=? AND task_key=?', params).changes
     const cancelledJobs = db.run(
       `DELETE FROM learning_jobs WHERE scope=? AND status IN ('queued','leased','deferred')

@@ -1,3 +1,4 @@
+import { reconcileScopeTypedClaims } from './claims-store.js'
 import { purgeScopeDecisions } from './admission-store.js'
 import { wrapBunDatabase } from './db.js'
 import { randomUUID } from 'node:crypto'
@@ -442,6 +443,7 @@ export function relinkProjectScope(
       db.run('DELETE FROM projects WHERE id=?', [fromScopeId])
     }
 
+    reconcileScopeTypedClaims(wrapBunDatabase(db), toScopeId)
     db.run('INSERT INTO generations(scope, epoch) VALUES(?,1) ON CONFLICT(scope) DO UPDATE SET epoch=epoch+1', [toScopeId])
     void nowMs
 

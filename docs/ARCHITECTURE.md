@@ -3,7 +3,7 @@
 One-line responsibility index for modules under `src/`:
 
 - `src/server.ts`: OpenCode server plugin entrypoint wiring storage, local control server, lifecycle hooks, and coarse health RPC.
-- `src/adapters/opencode/lifecycle.ts`: OpenCode lifecycle adapter for verified capture, sanitized checkpointing, session deletion and revert cleanup, model limits, and `context` injection.
+- `src/adapters/opencode/lifecycle.ts`: OpenCode lifecycle adapter for verified capture, sanitized checkpointing, session deletion and revert cleanup, model limits, manifest checks, idle Session Card capture, and `context` injection.
 - `src/adapters/opencode/model-limits.ts`: Resolve and refresh per-location model limits for effective context budgets.
 - `src/adapters/opencode/skills.ts`: OpenCode skill publishing and event-driven reconciliation that discards stale list responses across reloads.
 - `src/tui.tsx`: OpenCode TUI plugin entrypoint registering `/novera` commands, help picker, panel/router views, and footer/sidebar status slots.
@@ -12,7 +12,7 @@ One-line responsibility index for modules under `src/`:
 - `src/storage/db.ts`: Minimal `SqliteDb` interface and `wrapBunDatabase` adapter decoupling domain stores from `bun:sqlite`.
 - `src/storage/lease-store.ts`: Per-scope SQLite scheduler lease store preventing cross-window maintenance races without starving other scopes.
 - `src/storage/fs-guard.ts`: Cross-platform data/runtime path resolution (`XDG`/`HOME` on Linux, `LOCALAPPDATA`/`USERPROFILE\AppData\Local` on Windows), symlink/reparse-point guards, and POSIX permission/fsync helpers.
-- `src/storage/schema.ts`: Versioned SQLite DDL migrations (v1-v10) and expected schema object lists.
+- `src/storage/schema.ts`: Versioned SQLite DDL migrations (v1-v11) and expected schema object lists.
 - `src/storage/scope.ts`: Internal project UUID resolution from canonical real paths and host project IDs.
 - `src/storage/project-relink.ts`: Candidate discovery and transactional scope migration for moved or renamed project folders.
 - `src/storage/memory.ts`: Scoped observation admission, revision conflict resolution, forget exclusions, and FTS5 retrieval.
@@ -25,7 +25,7 @@ One-line responsibility index for modules under `src/`:
 - `src/storage/purge-content.ts`: Content-scan purge across memories, checkpoints, episodes, procedures, jobs, skills, logs, and skill files.
 - `src/storage/grants.ts`: Revocable outbound disclosure grants, policy revisions, and `canDisclose` enforcement.
 - `src/storage/backup-store.ts`: Scoped backup export, exclusion checks, pre-restore snapshot hook, and transactional restore.
-- `src/storage/continuity-store.ts`: Worktree-isolated handoff checkpoints, bounded import cursors, and seen-session deduplication ledger.
+- `src/storage/continuity-store.ts`: Worktree-isolated handoff checkpoints, bounded import cursors, seen-session deduplication ledger and FTS Session Card search with expiry and cleanup.
 - `src/storage/learning-types.ts`: Learning store domain types, constants, and SQLite row mappers.
 - `src/storage/learning-procedures.ts`: Procedure lifecycle, evidence aggregation, and forget-reconciliation SQLite operations.
 - `src/storage/learning-store.ts`: Learning settings, sanitized episodes, leased reflection jobs, proactive notices, and retention sweeps.
@@ -40,6 +40,10 @@ One-line responsibility index for modules under `src/`:
 - `src/skills/validator.ts`: Skill ID/format/safety validation, secret filtering, and manual/learned duplicate detection.
 - `src/skills/publisher.ts`: Owner-only `skills/staging/` and `skills/learned/` atomic `SKILL.md` writer and startup reconciler.
 - `src/skills/companions.ts`: Manual-skill SHA-256 fingerprint reconciliation (`needs_revalidation`/`suspended`) and companion context selection.
+- `src/storage/claims-store.ts`: Structured typed assertions, transactional conflict pairing, owner resolution, override pinning and manifest drift re-verification over `SqliteDb`.
+- `src/claims/fingerprint.ts`: Fixed-allowlist bounded manifest fingerprinting and conservative runner/manager inference without reading secrets files.
+- `src/claims/state-machine.ts`: Authoritative claim lifecycle transitions and legacy epistemic mappings.
+- `src/adapters/opencode/messages.ts`: Bounded OpenCode historical message extraction for bootstrap.
 - `src/storage/manual-decisions.ts`: Protect explicit runner and manager choices against conflicting automatic observations.
 - `src/learning/command-segments.ts`: Tokenize bounded shell commands and exclude ambiguous chains and heredoc bodies.
 - `src/learning/capture.ts`: Deterministic closed-enum project-fact extraction from shell/tool commands without retaining raw inputs.
@@ -56,6 +60,7 @@ One-line responsibility index for modules under `src/`:
 - `src/retrieval/turn-cache.ts`: Bounded per-location turn admission, frozen references and abstentions, invalidation and reuse decisions.
 - `src/retrieval/reference-sources.ts`: Ephemeral rendered source identities, bounded revision checks and grant revalidation for reuse.
 - `src/retrieval/context.ts`: Policy-gated selection of memory, checkpoint, proactive, companion and Graphify sources with final rendered decisions.
+- `src/continuity/session-cards.ts`: Closed-vocabulary session summaries, explicit decision references and bounded 14-day expiry without conversation capture.
 - `src/continuity/checkpoint.ts`: Secret-filtered manual and automated checkpoint drafting, compaction staging, and stale-handoff formatting.
 - `src/continuity/bootstrap.ts`: Bounded 30-day historical import runner with cursor persistence, fork deduplication, exclusion checks, and load deferral.
 - `src/backup/zip.ts`: Zero-dependency ZIP writer/reader with CRC-32, bounds, and zip-slip/zip-bomb rejection.

@@ -1,4 +1,4 @@
-import { purgeFactDecisions } from './admission-store.js'
+import { purgeAuxiliaryDecision, purgeFactDecisions } from './admission-store.js'
 import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
@@ -200,11 +200,29 @@ export function recordBodyTombstones(
   return inserted
 }
 
+/** Remove derived cards that could retain a forgotten or redacted decision body. */
+export function purgeFactSessionCards(db: SqliteDb, scope: string, fact: string): number {
+  if (!db.query("SELECT 1 FROM pragma_table_info('checkpoints') WHERE name='card_kind'").get()) return 0
+  const rows = db.query<{ id: string }>(`SELECT c.id FROM checkpoints c
+    WHERE c.scope=? AND c.card_kind='session_card' AND EXISTS (
+      SELECT 1 FROM json_each(CASE WHEN json_valid(c.memory_refs) THEN c.memory_refs ELSE '[]' END) r WHERE r.value IN (?,?))`)
+    .all(scope, fact, `fact:${fact}`)
+  if (!rows.length) return 0
+  db.exec('PRAGMA secure_delete=ON')
+  for (const row of rows) {
+    purgeAuxiliaryDecision(db, scope, 'checkpoint', row.id)
+    db.run('DELETE FROM checkpoints WHERE scope=? AND id=?', [scope, row.id])
+  }
+  purgeFtsShadowTables(db)
+  return rows.length
+}
+
 export function forgetFactSql(db: SqliteDb, scope: string, fact: string): boolean {
   const exists = db.query<{ one: number }, [string, string]>(
     'SELECT 1 AS one FROM memories WHERE scope=? AND fact=? LIMIT 1',
   ).get(scope, fact)
   if (!exists) return false
+  purgeFactSessionCards(db, scope, fact)
   purgeFactDecisions(db, scope, fact)
   db.run(
     'INSERT OR IGNORE INTO exclusions(scope, source) SELECT scope, source FROM pending WHERE scope=? AND fact=?',

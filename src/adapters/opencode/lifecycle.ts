@@ -1,3 +1,6 @@
+import { buildDeterministicSessionCard } from '../../continuity/session-cards.js'
+import { computeRepoFingerprint, type RepoFingerprintResult } from '../../claims/fingerprint.js'
+import type { ClaimsStore } from '../../storage/claims-store.js'
 import { realpathSync } from 'node:fs'
 import type { Plugin } from '@opencode/plugin'
 import {
@@ -13,7 +16,7 @@ import {
   extractVerifiedProjectFacts,
   isSuccessfulToolResult,
 } from '../../learning/capture.js'
-import { observeCommandOutcome } from '../../learning/episodes.js'
+import { classifyCommandSignal, observeCommandOutcome } from '../../learning/episodes.js'
 import { sessionDigest, type AdmissionTraceBuffer } from '../../retrieval/admission-trace.js'
 import { createContextRetriever } from '../../retrieval/context.js'
 import { createTurnRetriever, type TurnAdmission } from '../../retrieval/turn-cache.js'
@@ -35,6 +38,8 @@ type ServerContext = Parameters<Parameters<typeof Plugin.define>[0]['setup']>[0]
 type SessionTrackEntry = {
   goal?: string
   tools: string[]
+  signals: string[]
+  failedSignals: string[]
   modelId?: string
 }
 
@@ -42,6 +47,7 @@ export async function attachLifecycleHooks(deps: {
   ctx: ServerContext
   scope: ResolvedProjectScope
   memory: ReturnType<typeof scopedMemory>
+  claims?: ClaimsStore
   privateStore: PrivateMemoryStore
   grants: GrantStore
   sessionPurge?: {
@@ -73,6 +79,16 @@ export async function attachLifecycleHooks(deps: {
     return { invalidateScope() {}, flushPendingRetrievalBuffers() {}, async dispose() {}, activeExecutionCount: () => 0, eventStreamState: () => 'unavailable' }
   }
 
+  function refreshFingerprints(): RepoFingerprintResult | undefined {
+    if (!deps.claims) return undefined
+    let result: RepoFingerprintResult | undefined
+    try { result = computeRepoFingerprint(scope.directory) } catch { /* Unavailable manifests suppress unverified claims. */ }
+    deps.claims.verifyScopeFingerprints(scope.id, result)
+    return result
+  }
+  refreshFingerprints()
+  const fingerprintSessions = new Set<string>()
+
   const retriever = createContextRetriever(deps)
   const turns = createTurnRetriever(deps, retriever.retrieveForChat, deps.onAdmission)
   const scopedMem = memory(scope.id)
@@ -80,6 +96,7 @@ export async function attachLifecycleHooks(deps: {
   const activeExecutions = new Set<string>()
   const sessionTrack = new Map<string, SessionTrackEntry>()
   const stagedCompactions = new Map<string, SanitizedCheckpointDraft>()
+  const pendingCards = new Map<string, Set<{ owned: boolean; cancelled: boolean }>>()
   const resolveModelLimits = createModelLimitsResolver(ctx)
 
   // Invalidate outstanding hooks on purge, including lookups that have not resolved yet.
@@ -105,6 +122,7 @@ export async function attachLifecycleHooks(deps: {
     activeExecutions.delete(id)
     stagedCompactions.delete(id)
     sessionTrack.delete(id)
+    fingerprintSessions.delete(id)
     retriever.discardSession?.(scope.id, id)
   }
 
@@ -115,7 +133,7 @@ export async function attachLifecycleHooks(deps: {
         const oldest = sessionTrack.keys().next().value
         if (oldest) sessionTrack.delete(oldest)
       }
-      entry = { tools: [] }
+      entry = { tools: [], signals: [], failedSignals: [] }
       sessionTrack.set(sessionID, entry)
     }
     if (update.goal) entry.goal = summarizeObjectiveCategories(update.goal)
@@ -125,8 +143,19 @@ export async function attachLifecycleHooks(deps: {
     }
   }
 
+  function trackSignal(id: string, command: string, succeeded: boolean) {
+    const signal = classifyCommandSignal(command)
+    if (!signal) return
+    trackSession(id, {})
+    const entry = sessionTrack.get(id)!
+    const target = succeeded ? entry.signals : entry.failedSignals
+    const tag = `${signal.category}:${signal.toolTag}`
+    if (!target.includes(tag) && target.length < 8) target.push(tag)
+  }
+
   function activeFactKeys(): string[] {
-    return privateStore.list(scope.id, { limit: 50, offset: 0 }).items.map((item) => item.fact)
+    return privateStore.list(scope.id, { limit: 50, offset: 0 }).items
+      .filter(item => (item.status ?? 'active') === 'active').map(item => item.fact)
   }
 
   async function ownsSession(sessionID: string, forPurge = false): Promise<boolean> {
@@ -141,6 +170,7 @@ export async function attachLifecycleHooks(deps: {
     }
     if (dir) return realpathSync(dir) === scope.directory
     return forPurge && (sessionTrack.has(sessionID) || stagedCompactions.has(sessionID) ||
+      [...(pendingCards.get(sessionID) ?? [])].some(capture => capture.owned) ||
       retriever.hasPendingSession(scope.id, sessionID) ||
       Boolean(deps.sessionPurge?.hasArtifacts(scope.id, scope.directory, sessionID)))
   }
@@ -173,6 +203,7 @@ export async function attachLifecycleHooks(deps: {
     const token = sessionToken(sessionID)
     if (token.purged || !(await ownsSession(sessionID)) || sessions.get(sessionID) !== token) return
 
+    const repo = refreshFingerprints()
     const source = deterministicUuid(sourceKind, sourceKey)
     const task = deterministicUuid('task', taskKey)
     const revision = privateStore.nextFactRevision(scope.id, factNames)
@@ -183,12 +214,14 @@ export async function attachLifecycleHooks(deps: {
       task,
       revision,
       facts,
+      ...(repo ? { fingerprint: repo.fingerprint } : {}),
     }, isPaused)
     if (isPaused()) {
       scopedMem.cancel?.(source)
       return
     }
     commit?.(isPaused)
+    if (deps.claims && !repo) deps.claims.verifyScopeFingerprints(scope.id, undefined)
   }
 
   const promptReg = await ctx.session.hook('prompt', async (event) => {
@@ -198,6 +231,11 @@ export async function attachLifecycleHooks(deps: {
     try {
       if (!(await ownsSession(id)) || sessions.get(id) !== token) return
       token.purged = false
+      if (!fingerprintSessions.has(id)) {
+        refreshFingerprints()
+        if (fingerprintSessions.size >= 128) fingerprintSessions.delete(fingerprintSessions.values().next().value!)
+        fingerprintSessions.add(id)
+      }
       turns.markPromptMessage(id, String(event.messageID))
     } catch (error) {
       emitDiag('prompt_hook_failed', error)
@@ -284,6 +322,8 @@ export async function attachLifecycleHooks(deps: {
           event.sessionID,
         )
       }
+      if (sessions.get(event.sessionID) !== token || token.purged) return
+      trackSignal(event.sessionID, command, succeeded)
       if (learning && sessions.get(event.sessionID) === token) {
         const res = privateStore.runImmediate(() =>
           observeCommandOutcome({
@@ -301,6 +341,42 @@ export async function attachLifecycleHooks(deps: {
     } catch (error) {
       // Never fail tool execution on observation errors.
       emitDiag('tool_hook_failed', error)
+    }
+  })
+
+  const idleReg = await ctx.session.hook('experimental.idle', async event => {
+    const id = event.sessionID
+    if (!continuity || ac.signal.aborted || deleted.has(id) || !Array.isArray(event.background) || event.background.length) return
+    const token = sessionToken(id)
+    const before = generation(id)
+    const capture = { owned: false, cancelled: false }
+    const pending = pendingCards.get(id) ?? new Set<typeof capture>()
+    pending.add(capture)
+    pendingCards.set(id, pending)
+    try {
+      if (token.purged || !(await ownsSession(id)) || sessions.get(id) !== token || capture.cancelled) return
+      capture.owned = true
+      const info = await ctx.session.get({ sessionID: id })
+      if (!info || info.parentID || !info.location?.directory || realpathSync(info.location.directory) !== scope.directory ||
+          token.purged || capture.cancelled || sessions.get(id) !== token || generation(id) !== before) return
+      const tracked = sessionTrack.get(id)
+      const items = privateStore.list(scope.id, { limit: 50, offset: 0 }).items.filter(item => (item.status ?? 'active') === 'active')
+      const refs = items.map(item => item.fact).filter(fact => /^[a-z0-9:_-]{1,96}$/i.test(fact)).slice(0, 12)
+      const draft = buildDeterministicSessionCard({
+        status: 'completed', toolSignals: tracked?.signals ?? [], failedSignals: tracked?.failedSignals ?? [],
+        memoryRefs: refs,
+        decisionSummaries: items.filter(item => refs.includes(item.fact) && item.kind === 'decision' && item.epistemicClass === 'user_asserted').map(item => item.body),
+        modelId: tracked?.modelId,
+      })
+      privateStore.runImmediate(() => {
+        if (token.purged || capture.cancelled || sessions.get(id) !== token || generation(id) !== before || ac.signal.aborted) return
+        continuity.upsertCheckpoint({ scope: scope.id, worktree: scope.directory, sessionId: id, ...draft })
+      })
+    } catch (error) {
+      if (!capture.cancelled) emitDiag('session_card_capture_failed', error)
+    } finally {
+      pending.delete(capture)
+      if (!pending.size && pendingCards.get(id) === pending) pendingCards.delete(id)
     }
   })
 
@@ -329,7 +405,11 @@ export async function attachLifecycleHooks(deps: {
           try {
           if (ev.type === 'session.deleted' || ev.type === 'session.revert.committed') {
             const id = ev.data.sessionID
+            // Cancel pending reads even if the host has already forgotten the session.
+            for (const capture of pendingCards.get(id) ?? []) capture.cancelled = true
             if (!(await ownsSession(id, true)) || ac.signal.aborted) continue
+            if (ev.type === 'session.deleted') continuity?.deleteBySession(scope.id, id)
+            else continuity?.revertSession(scope.id, id, ev.data.to)
             deps.sessionPurge?.purge(scope.id, id)
             if (ev.type === 'session.deleted') deleted.add(id)
             discard(id)
@@ -350,6 +430,9 @@ export async function attachLifecycleHooks(deps: {
                   ev.data.sessionID,
                   ev.data.sessionID,
                 )
+              }
+              if (sessions.get(ev.data.sessionID) === token && !token.purged && (await ownsSession(ev.data.sessionID)) && sessions.get(ev.data.sessionID) === token) {
+                trackSignal(ev.data.sessionID, ev.data.shell.command, succeeded)
               }
               if (learning && (await ownsSession(ev.data.sessionID)) && sessions.get(ev.data.sessionID) === token) {
                 const res = privateStore.runImmediate(() =>
@@ -467,12 +550,14 @@ export async function attachLifecycleHooks(deps: {
       ac.abort()
       activeExecutions.clear()
       stagedCompactions.clear()
+      pendingCards.clear()
       sessionTrack.clear()
+      fingerprintSessions.clear()
       sessions.clear()
       deleted.clear()
       turns.clear()
       try {
-        await Promise.all([promptReg.dispose(), contextReg.dispose()])
+        await Promise.all([promptReg.dispose(), contextReg.dispose(), idleReg.dispose()])
       } finally {
         try {
           await compactionReg.dispose()
