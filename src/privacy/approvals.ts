@@ -1,96 +1,21 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { SanitizedCheckpointDraft } from '../continuity/checkpoint.js'
-import type { InstalledSkillRef, ValidatedSkillDraft } from '../skills/validator.js'
-import type { BackupStore, RestoreResult } from '../storage/backup-store.js'
-import type { ClaimsStore } from '../storage/claims-store.js'
-import type { CardsInput, ClaimsInput } from './approval-reads.js'
-import type { CheckpointRecord, ContinuityStore, ImportCursorRecord } from '../storage/continuity-store.js'
-import type { SqliteDb } from '../storage/db.js'
-import type { DisclosureGrant, GrantStore } from '../storage/grants.js'
+import type { ValidatedSkillDraft } from '../skills/validator.js'
+import type { RestoreResult } from '../storage/backup-store.js'
+import type { CheckpointRecord, ImportCursorRecord } from '../storage/continuity-store.js'
+import type { DisclosureGrant } from '../storage/grants.js'
 import type { LearningSettings, LearningStore } from '../storage/learning-store.js'
-import type { MetricsStore } from '../storage/metrics-store.js'
-import type { PrivateMemoryItem, PrivateMemoryStore } from '../storage/private-memory.js'
-import type { ProjectScopeSummary, RelinkResult } from '../storage/project-relink.js'
-import type { PurgeDeps } from '../storage/purge.js'
-import type { SkillCompanionRecord, SkillRecord, SkillSettings, SkillStore, SkillVersionRecord } from '../storage/skill-store.js'
-import { type AdmissionInput, type TraceReader, createApprovalReaders, resolveTargetScope } from './approval-reads.js'
-import {
-  commitContinuityAction,
-  isContinuityAction,
-  previewContinuityAction,
-  type ContinuityApprovalAction,
-} from './continuity-actions.js'
-import {
-  commitLearningAction,
-  isLearningAction,
-  previewLearningAction,
-  type LearningApprovalAction,
-} from './learning-actions.js'
-import {
-  commitMemoryAction,
-  previewMemoryAction,
-  type MemoryApprovalAction,
-  type ScopeKind,
-} from './memory-actions.js'
-import {
-  commitSkillAction,
-  isSkillAction,
-  previewSkillAction,
-  type SkillApprovalAction,
-} from './skill-actions.js'
+import type { PrivateMemoryItem } from '../storage/private-memory.js'
+import type { RelinkResult } from '../storage/project-relink.js'
+import type { SkillCompanionRecord, SkillRecord, SkillSettings, SkillVersionRecord } from '../storage/skill-store.js'
+import { createApprovalReaders, resolveTargetScope, type AdmissionInput, type CardsInput, type ClaimsInput } from './approval-reads.js'
+import type { ApprovalAction, ApprovalDependencies, ApprovalPreview, ApprovalResult, PendingPlan, ScopeKind, TrustedViewer } from './approval-types.js'
+import { commitContinuityAction, isContinuityAction, previewContinuityAction } from './continuity-actions.js'
+import { commitLearningAction, isLearningAction, previewLearningAction } from './learning-actions.js'
+import { commitMemoryAction, previewMemoryAction } from './memory-actions.js'
+import { commitSkillAction, isSkillAction, previewSkillAction } from './skill-actions.js'
 
-export type TrustedViewer = {
-  viewerId: string
-  channelId: string
-  transport: 'local-owner-ipc' | 'simulated'
-}
-
-export type { ScopeKind }
-
-export type ApprovalAction =
-  | MemoryApprovalAction
-  | ContinuityApprovalAction
-  | LearningApprovalAction
-  | SkillApprovalAction
-
-export type ApprovalPreview = {
-  planId: string
-  planHash: string
-  scopeKind: ScopeKind
-  action: ApprovalAction['type']
-  summary: string
-  consequences: string
-  expiresAt: number
-}
-
-export type ApprovalErrorCode = 'unavailable' | 'invalid' | 'rejected' | 'stale'
-
-export type ApprovalResult<T> =
-  | { ok: true; data: T }
-  | { ok: false; code: ApprovalErrorCode }
-
-type PendingPlan = {
-  planId: string
-  planHash: string
-  viewerId: string
-  channelId: string
-  projectScope: string
-  resolvedScope: string
-  scopeKind: ScopeKind
-  scopeRevision: string
-  policyRevision: number
-  continuityRevision: string
-  learningRevision: string
-  skillRevision: string
-  action: ApprovalAction
-  expiresAt: number
-  consumed: boolean
-  archiveSha256?: string
-  artifactRevision?: string
-  sanitizedDraft?: SanitizedCheckpointDraft
-  validatedSkill?: { draft: ValidatedSkillDraft; markdown: string; contentHash: string }
-  companionTarget?: { targetSkillId: string; fingerprint: string; guidance: string; triggerTerms: string[] }
-}
+export type { ApprovalAction, ApprovalErrorCode, ApprovalPreview, ApprovalResult, ScopeKind, TrustedViewer } from './approval-types.js'
 
 class StalePlanError extends Error {
   constructor() {
@@ -100,32 +25,7 @@ class StalePlanError extends Error {
 
 export type ApprovalService = ReturnType<typeof createApprovalService>
 
-export function createApprovalService(deps: {
-  privateStore: Pick<
-    PrivateMemoryStore,
-    'changeStamp' | 'resolveByOpaqueIds' | 'scopeRevision' | 'list' | 'search' | 'getByFact' | 'remember' | 'edit' | 'forget' | 'runImmediate'
-  >
-  grants: Pick<GrantStore, 'policyRevision' | 'listActive' | 'get' | 'create' | 'revoke'>
-  backup?: BackupStore
-  claims?: ClaimsStore
-  continuity?: ContinuityStore
-  learning?: LearningStore
-  skills?: SkillStore
-  metrics?: MetricsStore
-  traceBuffer?: TraceReader
-  skillsRootDir?: () => string
-  skillsRoot?: string
-  dataDir?: string
-  db?: SqliteDb
-  purge?: PurgeDeps
-  getInstalledManualSkills?: () => readonly InstalledSkillRef[]
-  listProjects?: (currentScopeId: string) => ProjectScopeSummary[]
-  relinkScope?: (input: { fromScopeId: string; toScopeId: string; toWorktree: string; nowMs?: number }) => RelinkResult | undefined
-  worktree?: string
-  now?: () => number
-  ttlMs?: number
-  onScopeMutated?: (scope: string) => void
-}) {
+export function createApprovalService(deps: ApprovalDependencies) {
   const now = deps.now ?? (() => Date.now())
   const ttlMs = deps.ttlMs ?? 60_000
   const activeChannels = new Set<string>()
