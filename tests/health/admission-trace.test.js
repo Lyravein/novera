@@ -6,10 +6,9 @@ import { buildSearchTerms } from '../../dist/retrieval/query.js'
 import { createTurnRetriever } from '../../dist/retrieval/turn-cache.js'
 import v8 from 'node:v8'
 import vm from 'node:vm'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { tempSqlite } from './helpers/temp-sqlite.mjs'
 import { attachLifecycleHooks } from '../../dist/adapters/opencode/lifecycle.js'
 import { createIdleLearningScheduler } from '../../dist/learning/scheduler.js'
 import { createAdmissionTraceStore, purgeSessionDecisions } from '../../dist/storage/admission-store.js'
@@ -26,9 +25,8 @@ const scope = '11111111-1111-4111-8111-111111111111'
 const input = { projectScope: scope, sessionId: 'synthetic-session', queryText: 'violet icons',
   destination: 'local/model', isApprovedLocal: true }
 function fixture(t) {
-  const worktree = mkdtempSync(join(tmpdir(), 'novera-admission-'))
-  const raw = new DatabaseSync(join(worktree, 'db'))
-  t.after(() => { raw.close(); rmSync(worktree, { recursive: true, force: true }) })
+  const { dir: worktree, open, defer } = tempSqlite(t, 'novera-admission-', 'db')
+  const raw = open()
   raw.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON')
   for (const sql of MIGRATIONS) raw.exec(sql)
   const shim = {
@@ -44,7 +42,7 @@ function fixture(t) {
   const traceBuffer = createAdmissionTraceBuffer(store)
   const deps = { traceBuffer, privateStore: createPrivateStore(shim), grants: createGrantStore(shim),
     learning: createLearningStore(shim), skills: createSkillStore(shim), continuity: createContinuityStore(shim) }
-  return { raw, db, store, deps, worktree, traceBuffer, ask: createContextRetriever(deps).retrieveForChat }
+  return { raw, db, store, deps, worktree, open, defer, traceBuffer, ask: createContextRetriever(deps).retrieveForChat }
 }
 
 for (const word of ['constructor', '__proto__', 'toString', 'valueOf']) {
@@ -174,11 +172,11 @@ async function lifecycleFixture(t) {
     provider: { get: () => ({ settings: { baseURL: 'http://localhost' } }) }, tool: { hook: () => reg },
   }
   const diagnostics = []
+  const other = data.open()
   const handle = await attachLifecycleHooks({ ...deps, ctx, memory: () => ({}), scope: { id: scope, directory: worktree },
     onDiagnostic: (_, code, error) => diagnostics.push([code, error]) })
-  const other = new DatabaseSync(join(worktree, 'db'))
+  data.defer(() => handle.dispose())
   const db = wrapBunDatabase({ query: sql => other.prepare(sql), run: (sql, params = []) => other.prepare(sql).run(...params) })
-  t.after(async () => { other.close(); await handle.dispose() })
   const event = { model: { providerID: 'local', id: 'model' }, sessionID: input.sessionId, system: [],
     messages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text: input.queryText }] }] }
   return { ...data, handle, ctx, other, diagnostics, request: () => hooks.context(event), event,

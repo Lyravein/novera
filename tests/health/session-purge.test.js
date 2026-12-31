@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
+import { tempSqlite } from './helpers/temp-sqlite.mjs'
 import { attachLifecycleHooks } from '../../dist/adapters/opencode/lifecycle.js'
 import { buildAutomatedCheckpointDraft, extractCompactionDraft, sanitizeCheckpointInput } from '../../dist/continuity/checkpoint.js'
 import { formatDoctorSummary } from '../../dist/diagnostics/platform.js'
@@ -41,13 +42,8 @@ test('automated checkpoints retain categories only, manual handoffs keep validat
 })
 
 function fixture(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'novera-session-'))
-  const file = join(dir, 'test.db')
-  const raw = new DatabaseSync(file)
-  t.after(() => {
-    raw.close()
-    rmSync(dir, { recursive: true, force: true })
-  })
+  const { dir, file, open, defer } = tempSqlite(t, 'novera-session-', 'test.db')
+  const raw = open()
   const shim = {
     query: (sql) => raw.prepare(sql),
     prepare: (sql) => raw.prepare(sql),
@@ -95,7 +91,7 @@ function fixture(t) {
     })
   }
   const checkpoint = (id, project = scope) => continuity.getCheckpointBySession(project, dir, id)
-  return { db, dir, file, seed, continuity, learning, privateStore, checkpoint, grants: createGrantStore(shim), skills: createSkillStore(shim) }
+  return { db, dir, file, open, defer, seed, continuity, learning, privateStore, checkpoint, grants: createGrantStore(shim), skills: createSkillStore(shim) }
 }
 
 test('purge isolates sessions and scopes, preserves explicit memory and reconciles shared procedures', (t) => {
@@ -264,9 +260,8 @@ test('lifecycle sanitizes checkpoints and purges only verified sessions, includi
 
 async function turnFixture(t, opts = {}) {
   const data = fixture(t)
-  const { dir, file, privateStore } = data
-  const otherWindow = new DatabaseSync(file)
-  t.after(() => otherWindow.close())
+  const { dir, privateStore } = data
+  const otherWindow = data.open()
   const hooks = {}
   const reg = { async dispose() {} }
   const sessionID = 'turn'
@@ -297,7 +292,8 @@ async function turnFixture(t, opts = {}) {
     sessionPurge: purge.createSessionPurge(data.db), onDiagnostic: (_, code) => errors.push(code),
     onAdmission: ({ trigger }) => admissions.push(trigger),
   })
-  t.after(async () => { await handle.dispose(); assert.deepEqual(errors, []) })
+  data.defer(() => handle.dispose())
+  t.after(() => assert.deepEqual(errors, []))
   async function send(type, id = sessionID) {
     next.resolve({ type, data: { sessionID: id, model } })
     await new Promise((resolve) => setImmediate(resolve))
@@ -759,8 +755,10 @@ test('preference grant expiry during reuse validation removes cached memory and 
 for (const change of ['purge', 'forget', 'edit']) {
   test('a preference change during reuse validation forces fresh retrieval: ' + change, async (t) => {
     const { continuity, privateStore, prompt, request, event, admissions, dir, db } = await turnFixture(t)
-    let now = 1000000
+    const now = 1000000
     t.mock.method(Date, 'now', () => now)
+    // Test invalidation independently of WAL flush latency. Admission tests cover skipped_slow.
+    t.mock.method(performance, 'now', () => now)
     const pref = privateStore.remember(scope, { kind: 'preference', body: 'pytest icons preference token' }, now)
     const otherFact = privateStore.remember(scope, { kind: 'fact', body: 'unrelated retained fact' }, now)
     continuity.upsertCheckpoint({
@@ -781,7 +779,7 @@ for (const change of ['purge', 'forget', 'edit']) {
         armed = false
         changes++
         if (change === 'purge') purge.purgeByContentScan({ db, privateStore }, scope, 'preference token', now)
-        else if (change === 'forget') privateStore.forget(scope, pref.fact)
+        else if (change === 'forget') privateStore.runImmediate(() => privateStore.forget(scope, pref.fact))
         else privateStore.edit(scope, pref.fact, 'pytest icons preference TOKEN', now)
       }
       return current
@@ -789,6 +787,7 @@ for (const change of ['purge', 'forget', 'edit']) {
     const second = await request()
     assert.equal(changes, 1)
     assert.equal(admissions.at(-1), 'hard_invalidation')
+    assert.match(second, /pytest icons checkpoint/)
     assert.equal(second.includes('pytest icons preference token'), false)
     if (change === 'edit') assert.match(second, /pytest icons preference TOKEN/)
     else assert.equal(second.includes(pref.fact), false)

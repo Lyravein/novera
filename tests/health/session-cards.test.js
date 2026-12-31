@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 import test from 'node:test'
 import { buildDeterministicSessionCard } from '../../dist/continuity/session-cards.js'
 import { createContinuityStore } from '../../dist/storage/continuity-store.js'
@@ -115,8 +117,6 @@ test('session deletion, revert and retention clear FTS rows and invalidate sourc
 })
 
 async function lifecycleFixture(t) {
-  const { mkdtempSync, realpathSync, rmSync } = await import('node:fs')
-  const { join } = await import('node:path')
   const { tmpdir } = await import('node:os')
   const { attachLifecycleHooks } = await import('../../dist/adapters/opencode/lifecycle.js')
   const { scopedMemory } = await import('../../dist/storage/memory.js')
@@ -186,7 +186,7 @@ test('idle capture skips child sessions, pending background work and foreign wor
   await data.hooks['experimental.idle']({ sessionID: 'child', background: [] })
   data.host.parentID = undefined
   await data.hooks['experimental.idle']({ sessionID: 'background', background: [{ kind: 'shell' }] })
-  data.host.directory = '/tmp'
+  data.host.directory = mkdtempSync(join(data.dir, 'foreign-'))
   await data.hooks['experimental.idle']({ sessionID: 'foreign', background: [] })
   assert.equal(data.raw.prepare('SELECT count(*) AS n FROM checkpoints').get().n, 0)
 })
