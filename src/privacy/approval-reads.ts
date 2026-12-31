@@ -23,6 +23,11 @@ import type {
   SkillStore,
 } from '../storage/skill-store.js'
 import type { ScopeKind } from './memory-actions.js'
+import type { ClaimRecord, ClaimsStore } from '../storage/claims-store.js'
+import { buildSearchTerms } from '../retrieval/query.js'
+
+export type ClaimsInput = { scopeKind: 'project' } & NonNullable<Parameters<ClaimsStore['listClaims']>[1]>
+export type CardsInput = { scopeKind: 'project'; query?: string; limit?: number }
 
 export type ApprovalReadResult<T> =
   | { ok: true; data: T }
@@ -51,6 +56,7 @@ export function createApprovalReaders(deps: {
   privateStore: Pick<PrivateMemoryStore, 'list' | 'search' | 'resolveByOpaqueIds' | 'changeStamp'>
   grants: Pick<GrantStore, 'listActive'>
   backup?: BackupStore
+  claims?: ClaimsStore
   continuity?: ContinuityStore
   learning?: LearningStore
   skills?: SkillStore
@@ -99,6 +105,24 @@ export function createApprovalReaders(deps: {
       return { ok: false, code: 'unavailable' }
     }
     return { ok: true, data: { backups: listBackups(deps.backup.backupsDir()) } }
+  }
+
+  function readClaims(scope: string, input: ClaimsInput): ApprovalReadResult<{ claims: ClaimRecord[] }> {
+    if (!deps.isAuthorized() || !deps.claims || input.scopeKind !== 'project' || !isValidScope(scope) || scope === GLOBAL_SCOPE) {
+      return { ok: false, code: 'unavailable' }
+    }
+    return { ok: true, data: { claims: deps.claims.listClaims(scope, input) } }
+  }
+
+  function readSessionCards(scope: string, input: CardsInput): ApprovalReadResult<{ cards: CheckpointRecord[] }> {
+    if (!deps.isAuthorized() || !deps.continuity || !deps.worktree || input.scopeKind !== 'project' || !isValidScope(scope) || scope === GLOBAL_SCOPE) {
+      return { ok: false, code: 'unavailable' }
+    }
+    const limit = input.limit ?? 20
+    const nowMs = deps.now()
+    const cards = input.query === undefined ? deps.continuity.listSessionCards(scope, deps.worktree, limit, nowMs)
+      : deps.continuity.searchSessionCards(scope, deps.worktree, buildSearchTerms(input.query), { limit, nowMs }).map(row => row.card)
+    return { ok: true, data: { cards } }
   }
 
   function readCheckpoints(
@@ -259,6 +283,8 @@ export function createApprovalReaders(deps: {
     readSearch,
     readGrants,
     readBackups,
+    readClaims,
+    readSessionCards,
     readCheckpoints,
     readBootstrap,
     readLearning,

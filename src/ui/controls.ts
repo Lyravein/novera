@@ -6,6 +6,7 @@ import { runContinuityCommand } from './continuity.js'
 import { runLearningCommand } from './learning.js'
 import { runSkillsCommand } from './skills.js'
 import { runWhyCommand } from './admission.js'
+import { runClaimCommand } from './claims.js'
 import { runStatsCommand } from './stats.js'
 
 type TuiContext = Parameters<Parameters<typeof Plugin.define>[0]['setup']>[0]
@@ -112,6 +113,7 @@ async function previewAndCommitMemory(
   initialLoc: string,
 ): Promise<void> {
   const prev = await client.request<PreviewData>('preview', payload, signal)
+  if (signal.aborted || !isSameLocation(ctx, initialLoc)) return
   if (!prev.ok) {
     if (!signal.aborted && isSameLocation(ctx, initialLoc)) {
       ctx.ui.toast.show({
@@ -136,6 +138,7 @@ export async function runPrivateCommand(
   command: PrivateCommand,
   signal: AbortSignal,
   trackClient: (client: LocalControlClient | undefined, expectedCurrent?: LocalControlClient) => void,
+  inline?: string,
 ): Promise<void> {
   const initialLoc = JSON.stringify(ctx.location)
   const client = await openControls(ctx, signal)
@@ -151,6 +154,11 @@ export async function runPrivateCommand(
   }
   trackClient(client)
   try {
+    if (command === 'assert' || command === 'claims' || command === 'cards') {
+      await runClaimCommand({ ctx, client, command, signal, inline, current: () => isSameLocation(ctx, initialLoc),
+        preview: payload => previewAndCommitMemory(ctx, client, payload, 'Project claims updated', signal, initialLoc) })
+      return
+    }
     if (command === 'why') {
       await runWhyCommand({ ctx, client, signal, isSameLocation: () => isSameLocation(ctx, initialLoc) })
       return

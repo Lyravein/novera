@@ -14,7 +14,7 @@ export type MemoryReferenceSource = {
 }
 export type ReferenceSource = { scope: string; dataClass: DataClass } & (
   | MemoryReferenceSource
-  | { surface: 'checkpoint'; id: string; revision: number; signature: string; activeRefs: MemoryReferenceSource[] }
+  | { surface: 'checkpoint'; id: string; revision: number; signature: string; expiresAt?: number | null; activeRefs: MemoryReferenceSource[] }
   | { surface: 'proactive'; id: string; signature: string }
   | { surface: 'companion'; id: string; targetSkillId: string; signature: string }
   | { surface: 'graphify'; signature: string }
@@ -67,14 +67,18 @@ export function sourceSignature(record: unknown) {
 }
 
 export function memorySource(item: PrivateMemoryItem, dataClass: DataClass): MemoryReferenceSource {
-  const { fact, scope, opaqueId, revision, kind, origin, body } = item
-  return { surface: 'memory', scope, dataClass, fact, opaqueId, revision, signature: sourceSignature([kind, origin, body]) }
+  const { fact, scope, opaqueId, revision, kind, origin, body, status, epistemicClass } = item
+  return {
+    surface: 'memory', scope, dataClass, fact, opaqueId, revision,
+    signature: sourceSignature([kind, origin, body, status ?? 'active', epistemicClass ?? null]),
+  }
 }
 
 export function checkpointSource(record: CheckpointRecord, activeRefs: readonly MemoryReferenceSource[] = []): ReferenceSource {
   const refs = new Map(activeRefs.map(ref => [ref.fact, ref]))
   return { surface: 'checkpoint', scope: record.scope, dataClass: 'project-fact', id: record.id,
     revision: record.revision, signature: sourceSignature(record),
+    expiresAt: record.cardKind === 'session_card' ? record.expiresAt ?? 0 : null,
     activeRefs: record.memoryRefs.filter(key => refs.has(key)).map(key => refs.get(key)!) }
 }
 
@@ -94,8 +98,13 @@ export function sourcePermitted(stores: SourceStores, input: CurrentInput, scope
 
 function memoryContentCurrent(stores: SourceStores, source: MemoryReferenceSource) {
   const current = stores.privateStore.getByFact(source.scope, source.fact)
-  return !!current && current.revision === source.revision && current.opaqueId === source.opaqueId &&
+  return !!current && (current.status ?? 'active') === 'active' &&
+    current.revision === source.revision && current.opaqueId === source.opaqueId &&
     memorySource(current, source.dataClass).signature === source.signature
+}
+
+export function sourcesUnexpired(sources: readonly ReferenceSource[], nowMs = Date.now()): boolean {
+  return sources.every(source => source.surface !== 'checkpoint' || source.expiresAt == null || source.expiresAt > nowMs)
 }
 
 export function sourcesContentCurrent(stores: SourceStores, input: CurrentInput, sources: readonly ReferenceSource[]) {
@@ -106,7 +115,8 @@ export function sourcesContentCurrent(stores: SourceStores, input: CurrentInput,
         return memoryContentCurrent(stores, source)
       case 'checkpoint': {
         const checkpoint = stores.continuity?.getCheckpoint(scope, input.worktree, source.id)
-        return !!checkpoint && sourceSignature(checkpoint) === signature &&
+        return !!checkpoint && (checkpoint.cardKind !== 'session_card' ||
+          checkpoint.expiresAt !== null && checkpoint.expiresAt > (input.nowMs ?? Date.now())) && sourceSignature(checkpoint) === signature &&
           source.activeRefs.every((ref) => memoryContentCurrent(stores, ref))
       }
       case 'proactive':
@@ -204,5 +214,5 @@ export function sourcesCurrent(stores: SourceStores, input: CurrentInput, source
   const authority = finalizeSourceAuthority(stores, input, {
     stamp, blocked: () => false, checks, nowMs,
   })
-  return current && !authority.mutated && authority.allowed.every(Boolean)
+  return current && sourcesUnexpired(sources, authority.freshNow) && !authority.mutated && authority.allowed.every(Boolean)
 }

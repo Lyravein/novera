@@ -65,7 +65,9 @@ export default Plugin.define({
       pending?.abort()
       closeActiveClient()
 
-      const command = (input ?? '').trim()
+      const raw = (input ?? '').trim()
+      const assertion = /^assert\s+(.+)$/.exec(raw)
+      const command = assertion ? 'assert' : raw
       if (command === 'help') {
         const startLoc = JSON.stringify(ctx.location)
         const picked = await runHelpCommand(ctx)
@@ -120,6 +122,7 @@ export default Plugin.define({
                 activeClient = c
               }
             },
+            assertion?.[1],
           )
         } finally {
           if (pending === request) pending = undefined

@@ -1,3 +1,5 @@
+import { purgeFactSessionCards } from './purge-hygiene.js'
+import { createClaimsStore, reconcileTypedClaims } from './claims-store.js'
 import { purgeFactDecisions } from './admission-store.js'
 import { randomUUID } from 'node:crypto'
 import type { Database } from 'bun:sqlite'
@@ -6,65 +8,52 @@ import { parseExplicitDecision, retireConflictingAutomaticFacts } from './manual
 import { deriveOpaqueMemoryId } from './opaque-id.js'
 import { purgeFtsShadowTables } from './purge.js'
 import { isValidScope } from './scope.js'
+import {
+  buildRowSql, clampLimit, sanitizeFtsQuery, sanitizeFtsTerms, toItem,
+  type ClaimStatus, type MemoryEpistemicClass, type MemoryKind, type MemoryRow, type PrivateMemoryItem, type RowSql,
+} from './private-memory-rows.js'
 
-export const MEMORY_KINDS = ['fact', 'preference', 'decision', 'procedure', 'note'] as const
-export type MemoryKind = (typeof MEMORY_KINDS)[number]
+export { MEMORY_KINDS, type ClaimStatus, type MemoryEpistemicClass, type MemoryKind, type PrivateMemoryItem } from './private-memory-rows.js'
 
-export type PrivateMemoryItem = {
-  id: number
-  opaqueId: string
-  scope: string
-  fact: string
-  revision: number
-  body: string
-  kind: MemoryKind
-  origin: 'verified-project' | 'explicit-user'
-  createdAt: number
-  updatedAt: number
+function hasColumn(db: Database, table: string, column: string): boolean {
+  return db.query(`PRAGMA table_info(${table})`).all().some(
+    (row) => String((row as { name?: unknown }).name ?? '') === column,
+  )
 }
 
-type MemoryRow = {
-  id: number
-  scope: string
-  fact: string
-  revision: number
-  body: string
-  kind: MemoryKind | null
-  origin: 'verified-project' | 'explicit-user' | null
-  created_at: number | null
-  updated_at: number | null
+function hasMemoryClaims(db: Database): boolean {
+  return Boolean(db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_claims'").get())
 }
 
-function toItem(row: MemoryRow): PrivateMemoryItem {
-  return {
-    id: row.id,
-    opaqueId: deriveOpaqueMemoryId(row.scope, row.fact, row.revision),
-    scope: row.scope,
-    fact: row.fact,
-    revision: row.revision,
-    body: row.body,
-    kind: row.kind ?? 'fact',
-    origin: row.origin ?? 'verified-project',
-    createdAt: row.created_at ?? 0,
-    updatedAt: row.updated_at ?? 0,
+function hasEpistemicMeta(db: Database): boolean {
+  return Boolean(db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_meta'").get()) &&
+    hasColumn(db, 'memory_meta', 'epistemic_class')
+}
+
+function inspectRowSchema(db: Database): { claims: boolean; meta: boolean; epistemic: boolean } {
+  const claims = hasMemoryClaims(db)
+  const meta = Boolean(db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_meta'").get())
+  const epistemic = meta && Boolean(db.query(
+    "SELECT 1 FROM pragma_table_info('memory_meta') WHERE name='epistemic_class'",
+  ).get())
+  return { claims, meta, epistemic }
+}
+
+/** Reads degrade on pre-V11 schemas without dedicated memory_meta/claims tables. */
+function rowSelect(db: Database, cache: { sql?: RowSql; schema?: ReturnType<typeof inspectRowSchema> }): RowSql {
+  if (!cache.sql) {
+    cache.schema = inspectRowSchema(db)
+    cache.sql = buildRowSql(cache.schema)
   }
-}
-
-function clampLimit(limit: number): number {
-  if (!Number.isInteger(limit) || limit < 1) return 20
-  return Math.min(limit, 50)
-}
-
-function sanitizeFtsQuery(raw: string): string | undefined {
-  const cleaned = raw.replace(/["\x00-\x1f\x7f]/g, ' ').trim()
-  if (!cleaned || cleaned.length > 128) return undefined
-  return `"${cleaned}"`
+  return cache.sql
 }
 
 export type PrivateMemoryStore = ReturnType<typeof createPrivateStore>
 
 export function createPrivateStore(db: Database) {
   const sqlite = wrapBunDatabase(db)
+  const rowCache: { sql?: RowSql; schema?: ReturnType<typeof inspectRowSchema> } = {}
+  const rowSql = () => rowSelect(db, rowCache)
 
   function assertScope(scope: string) {
     if (!isValidScope(scope)) throw new Error('Invalid scope')
@@ -95,13 +84,16 @@ export function createPrivateStore(db: Database) {
     assertScope(scope)
     const limit = clampLimit(opts.limit)
     const offset = Number.isInteger(opts.offset) && opts.offset >= 0 ? opts.offset : 0
+    const sql = rowSql()
     const total = db.query<{ count: number }, [string]>(
-      'SELECT count(*) AS count FROM memories WHERE scope=? AND active=1',
+      `SELECT count(*) AS count FROM memories m
+       ${sql.joins}
+       WHERE m.scope=? AND m.active=1`,
     ).get(scope)?.count ?? 0
     const rows = db.query<MemoryRow, [string, number, number]>(
-      `SELECT m.id, m.scope, m.fact, m.revision, m.body, mm.kind, mm.origin, mm.created_at, mm.updated_at
+      `SELECT ${sql.columns}
        FROM memories m
-       LEFT JOIN memory_meta mm ON mm.scope=m.scope AND mm.fact=m.fact
+       ${sql.joins}
        WHERE m.scope=? AND m.active=1
        ORDER BY m.id DESC LIMIT ? OFFSET ?`,
     ).all(scope, limit, offset)
@@ -113,11 +105,12 @@ export function createPrivateStore(db: Database) {
     const fts = sanitizeFtsQuery(query)
     if (!fts) return []
     const limit = clampLimit(opts.limit)
+    const sql = rowSql()
     const rows = db.query<MemoryRow, [string, string, number]>(
-      `SELECT m.id, m.scope, m.fact, m.revision, m.body, mm.kind, mm.origin, mm.created_at, mm.updated_at
+      `SELECT ${sql.columns}
        FROM memory_fts
        JOIN memories m ON m.id=memory_fts.rowid
-       LEFT JOIN memory_meta mm ON mm.scope=m.scope AND mm.fact=m.fact
+       ${sql.joins}
        WHERE memory_fts MATCH ? AND m.scope=? AND m.active=1
        ORDER BY rank, m.id DESC LIMIT ?`,
     ).all(fts, scope, limit)
@@ -126,10 +119,11 @@ export function createPrivateStore(db: Database) {
 
   function getByFact(scope: string, fact: string): PrivateMemoryItem | undefined {
     assertScope(scope)
+    const sql = rowSql()
     const row = db.query<MemoryRow, [string, string]>(
-      `SELECT m.id, m.scope, m.fact, m.revision, m.body, mm.kind, mm.origin, mm.created_at, mm.updated_at
+      `SELECT ${sql.columns}
        FROM memories m
-       LEFT JOIN memory_meta mm ON mm.scope=m.scope AND mm.fact=m.fact
+       ${sql.joins}
        WHERE m.scope=? AND m.fact=? AND m.active=1`,
     ).get(scope, fact)
     return row ? toItem(row) : undefined
@@ -140,10 +134,11 @@ export function createPrivateStore(db: Database) {
     const wanted = new Set(opaqueIds.filter((id) => typeof id === 'string' && /^m_[0-9a-f]{10}$/.test(id)))
     const matches = new Map<string, PrivateMemoryItem>()
     if (wanted.size === 0) return matches
+    const sql = rowSql()
     const rows = sqlite.query<MemoryRow, [string]>(
-      `SELECT m.id, m.scope, m.fact, m.revision, m.body, mm.kind, mm.origin, mm.created_at, mm.updated_at
+      `SELECT ${sql.columns}
        FROM memories m
-       LEFT JOIN memory_meta mm ON mm.scope=m.scope AND mm.fact=m.fact
+       ${sql.joins}
        WHERE m.scope=? AND m.active=1`,
     ).all(scope)
     for (const row of rows) {
@@ -164,6 +159,63 @@ export function createPrivateStore(db: Database) {
     return resolveByOpaqueIds(scope, [opaqueId]).get(opaqueId)
   }
 
+  function writeMeta(
+    scope: string,
+    fact: string,
+    kind: MemoryKind,
+    epistemic: MemoryEpistemicClass,
+    createdAt: number,
+    updatedAt: number,
+    onConflict: 'overwrite' | 'updatedOnly',
+  ): void {
+    if (hasEpistemicMeta(db)) {
+      if (onConflict === 'overwrite') {
+        db.run(
+          `INSERT INTO memory_meta(scope, fact, kind, epistemic_class, created_at, updated_at) VALUES(?,?,?,?,?,?)
+           ON CONFLICT(scope, fact) DO UPDATE SET kind=excluded.kind, epistemic_class=excluded.epistemic_class,
+             updated_at=excluded.updated_at`,
+          [scope, fact, kind, epistemic, createdAt, updatedAt],
+        )
+      } else {
+        db.run(
+          `INSERT INTO memory_meta(scope, fact, kind, epistemic_class, created_at, updated_at) VALUES(?,?,?,?,?,?)
+           ON CONFLICT(scope, fact) DO UPDATE SET updated_at=excluded.updated_at`,
+          [scope, fact, kind, epistemic, createdAt, updatedAt],
+        )
+      }
+      return
+    }
+    const origin = epistemic === 'user_asserted' ? 'explicit-user' : 'verified-project'
+    if (onConflict === 'overwrite') {
+      db.run(
+        `INSERT INTO memory_meta(scope, fact, kind, origin, created_at, updated_at) VALUES(?,?,?,?,?,?)
+         ON CONFLICT(scope, fact) DO UPDATE SET kind=excluded.kind, origin=excluded.origin, updated_at=excluded.updated_at`,
+        [scope, fact, kind, origin, createdAt, updatedAt],
+      )
+    } else {
+      db.run(
+        `INSERT INTO memory_meta(scope, fact, kind, origin, created_at, updated_at) VALUES(?,?,?,?,?,?)
+         ON CONFLICT(scope, fact) DO UPDATE SET updated_at=excluded.updated_at`,
+        [scope, fact, kind, origin, createdAt, updatedAt],
+      )
+    }
+  }
+
+  function writeClaim(scope: string, fact: string, epistemic: MemoryEpistemicClass, status: ClaimStatus, nowMs: number, manualEdit = false): void {
+    if (!hasMemoryClaims(db)) return
+    db.run(
+      `INSERT INTO memory_claims(scope, fact, status, epistemic_class, typed_key, user_override, recorded_at, last_verified_at)
+       VALUES(?,?,?,?,?,?,?,?)
+       ON CONFLICT(scope, fact) DO UPDATE SET status=excluded.status, epistemic_class=excluded.epistemic_class,
+         typed_key=COALESCE(excluded.typed_key, memory_claims.typed_key),
+         last_verified_at=CASE WHEN excluded.user_override=1 THEN memory_claims.last_verified_at ELSE excluded.last_verified_at END,
+         user_override=CASE WHEN excluded.user_override=1 THEN 1
+           WHEN excluded.epistemic_class='user_asserted' THEN memory_claims.user_override ELSE 0 END`,
+      [scope, fact, status, epistemic, fact === 'runner' || fact === 'manager' ? `claim:${fact}` : null, Number(manualEdit), nowMs,
+        manualEdit || epistemic === 'user_asserted' ? null : nowMs],
+    )
+  }
+
   function remember(scope: string, input: { kind: MemoryKind; body: string }, nowMs = Date.now()): PrivateMemoryItem {
     assertScope(scope)
     const fact = 'mem:' + randomUUID()
@@ -172,15 +224,13 @@ export function createPrivateStore(db: Database) {
         'INSERT INTO memories(scope, fact, revision, body, active) VALUES(?,?,?,?,1)',
         [scope, fact, 1, input.body],
       )
-      db.run(
-        'INSERT INTO memory_meta(scope, fact, kind, origin, created_at, updated_at) VALUES(?,?,?,?,?,?)',
-        [scope, fact, input.kind, 'explicit-user', nowMs, nowMs],
-      )
+      writeMeta(scope, fact, input.kind, 'user_asserted', nowMs, nowMs, 'overwrite')
+      writeClaim(scope, fact, 'user_asserted', 'active', nowMs)
       const decision = parseExplicitDecision(input.kind, input.body)
       if (decision) {
         retireConflictingAutomaticFacts(sqlite, scope, decision.fact, decision.value, true)
       }
-      return {
+      return getByFact(scope, fact) ?? {
         id: Number(result.lastInsertRowid),
         opaqueId: deriveOpaqueMemoryId(scope, fact, 1),
         scope,
@@ -189,6 +239,11 @@ export function createPrivateStore(db: Database) {
         body: input.body,
         kind: input.kind,
         origin: 'explicit-user',
+        epistemicClass: 'user_asserted',
+        status: 'active',
+        typedKey: fact === 'runner' || fact === 'manager' ? `claim:${fact}` : null,
+        userOverride: false,
+        fingerprint: null,
         createdAt: nowMs,
         updatedAt: nowMs,
       }
@@ -208,7 +263,10 @@ export function createPrivateStore(db: Database) {
       const current = getByFact(scope, fact)
       if (!current) return undefined
       const nextRevision = current.revision + 1
-      if (redactPrevious) db.exec('PRAGMA secure_delete=ON')
+      if (redactPrevious) {
+        db.exec('PRAGMA secure_delete=ON')
+        purgeFactSessionCards(sqlite, scope, fact)
+      }
       purgeFactDecisions(sqlite, scope, fact)
       db.run('UPDATE memories SET active=0 WHERE scope=? AND fact=? AND active=1', [scope, fact])
       const result = db.run(
@@ -231,27 +289,17 @@ export function createPrivateStore(db: Database) {
         db.run('DELETE FROM memories WHERE scope=? AND fact=? AND active=0', [scope, fact])
         purgeFtsShadowTables(sqlite)
       }
-      db.run(
-        `INSERT INTO memory_meta(scope, fact, kind, origin, created_at, updated_at) VALUES(?,?,?,?,?,?)
-         ON CONFLICT(scope, fact) DO UPDATE SET updated_at=excluded.updated_at`,
-        [scope, fact, current.kind, current.origin, current.createdAt || nowMs, nowMs],
-      )
-      if (current.origin === 'explicit-user') {
+      writeMeta(scope, fact, current.kind, current.epistemicClass, current.createdAt || nowMs, nowMs, 'updatedOnly')
+      // An owner edit pins the content without changing its provenance or
+      // claiming that the edited value has been independently verified.
+      writeClaim(scope, fact, current.epistemicClass, current.status === 'conflicted' ? 'active' : current.status, nowMs, true)
+      if (current.fact.startsWith('assert:') && current.typedKey) {
+        reconcileTypedClaims(sqlite, scope, current.typedKey)
+      } else if (current.origin === 'explicit-user') {
         const decision = parseExplicitDecision(current.kind, body)
         if (decision) retireConflictingAutomaticFacts(sqlite, scope, decision.fact, decision.value, true)
       }
-      return {
-        id: Number(result.lastInsertRowid),
-        opaqueId: deriveOpaqueMemoryId(scope, fact, nextRevision),
-        scope,
-        fact,
-        revision: nextRevision,
-        body,
-        kind: current.kind,
-        origin: current.origin,
-        createdAt: current.createdAt || nowMs,
-        updatedAt: nowMs,
-      }
+      return getByFact(scope, fact)
     })
   }
 
@@ -260,6 +308,7 @@ export function createPrivateStore(db: Database) {
     const exists = db.query('SELECT 1 FROM memories WHERE scope=? AND fact=? LIMIT 1').get(scope, fact)
     if (!exists) return false
     db.exec('PRAGMA secure_delete=ON')
+    purgeFactSessionCards(sqlite, scope, fact)
     purgeFactDecisions(sqlite, scope, fact)
     db.run(
       'INSERT OR IGNORE INTO exclusions SELECT scope, source FROM pending WHERE scope=? AND fact=?',
@@ -286,6 +335,7 @@ export function createPrivateStore(db: Database) {
       [scope],
     )
     db.run('DELETE FROM memory_meta WHERE scope=? AND fact=?', [scope, fact])
+    if (hasMemoryClaims(db)) db.run('DELETE FROM memory_claims WHERE scope=? AND fact=?', [scope, fact])
     db.run(
       'INSERT INTO generations VALUES(?,1) ON CONFLICT(scope) DO UPDATE SET epoch=epoch+1',
       [scope],
@@ -300,24 +350,16 @@ export function createPrivateStore(db: Database) {
 
   function searchTermsWithScores(scope: string, terms: readonly string[], opts: { limit: number }) {
     assertScope(scope)
-    const seen = new Set<string>()
-    const safeTerms: string[] = []
-    for (const raw of terms) {
-      const term = raw.trim().toLowerCase()
-      if (!/^[a-z0-9_-]{2,32}$/.test(term) || seen.has(term)) continue
-      seen.add(term)
-      safeTerms.push(`"${term}"`)
-      if (safeTerms.length >= 12) break
-    }
+    const safeTerms = sanitizeFtsTerms(terms)
     if (safeTerms.length === 0) return []
     const limit = clampLimit(opts.limit)
+    const sql = rowSql()
     const rows = sqlite.query<MemoryRow & { bm25_score: number }, [string, string, number]>(
-      `SELECT m.id, m.scope, m.fact, m.revision, m.body, mm.kind, mm.origin, mm.created_at, mm.updated_at,
-              -bm25(memory_fts) AS bm25_score
+      `SELECT ${sql.columns}, -bm25(memory_fts) AS bm25_score
        FROM memory_fts
        JOIN memories m ON m.id=memory_fts.rowid
-       LEFT JOIN memory_meta mm ON mm.scope=m.scope AND mm.fact=m.fact
-       WHERE memory_fts MATCH ? AND m.scope=? AND m.active=1
+       ${sql.joins}
+       WHERE memory_fts MATCH ? AND m.scope=? AND m.active=1 ${sql.claimEligible}
        ORDER BY bm25_score DESC, m.id DESC LIMIT ?`,
     ).all(safeTerms.join(' OR '), scope, limit)
     return rows.map((row) => ({ item: toItem(row), bm25Score: row.bm25_score }))
@@ -372,7 +414,13 @@ export function createPrivateStore(db: Database) {
     }
   }
 
+  function rememberStructured(scope: string, input: { typedKey: string; value: string }, nowMs = Date.now()): PrivateMemoryItem {
+    const claim = createClaimsStore(sqlite).assertStructuredClaim(scope, input, nowMs)
+    return getByFact(scope, claim.fact)!
+  }
+
   return {
+    rememberStructured,
     changeStamp,
     scopeRevision,
     list,

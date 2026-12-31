@@ -66,7 +66,7 @@ function fixture(t) {
     raw.prepare('INSERT INTO novera_migrations VALUES (?, unixepoch())').run(index + 1)
     raw.exec('PRAGMA user_version=' + (index + 1))
   }
-  assert.equal(raw.prepare('PRAGMA user_version').get().user_version, 10)
+  assert.equal(raw.prepare('PRAGMA user_version').get().user_version, MIGRATIONS.length)
   const scope = randomUUID()
   const other = randomUUID()
   let depth = 0

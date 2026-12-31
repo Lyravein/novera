@@ -37,11 +37,12 @@ test('Bun upgrades V9 with committed WAL pages and preserves a readable V9 snaps
     const copy = join(dir, copies[0])
     if (process.platform !== 'win32') assert.equal(statSync(copy).mode & 0o777, 0o600)
     snapshot = new Database(copy, { readonly: true })
-    for (const [db, version] of [[snapshot, 9], [storage.db, 10]]) {
+    for (const [db, version] of [[snapshot, 9], [storage.db, MIGRATIONS.length]]) {
       assert.equal(db.query('PRAGMA user_version').get().user_version, version)
       assert.equal(db.query('PRAGMA integrity_check').get().integrity_check, 'ok')
       assert.deepEqual(db.query('PRAGMA foreign_key_check').all(), [])
-      assert.equal(db.query("SELECT count(*) AS n FROM sqlite_schema WHERE name='admission_events'").get().n, version - 9)
+      assert.equal(db.query("SELECT count(*) AS n FROM sqlite_schema WHERE name='admission_events'").get().n, Number(version >= 10))
+      assert.equal(db.query("SELECT count(*) AS n FROM sqlite_schema WHERE name='memory_claims'").get().n, Number(version >= 11))
       assert.equal(db.query("SELECT count(*) AS n FROM memory_fts WHERE memory_fts MATCH 'cedar'").get().n, 1)
       assert.equal(db.query('SELECT source FROM evidence').get().source, 'source')
       assert.equal(db.query('SELECT content_sha256 FROM restore_exclusions').get().content_sha256, 'excluded')

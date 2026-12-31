@@ -199,6 +199,63 @@ CREATE TABLE admission_items(
 ) STRICT;
 CREATE INDEX admission_items_source ON admission_items(source_scope, opaque_id);`
 
+const MEMORY_META_V11_COLUMNS = `scope TEXT NOT NULL, fact TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('fact','preference','decision','procedure','note','intention','pending_correction')),
+  epistemic_class TEXT NOT NULL CHECK(epistemic_class IN ('verified_observation','user_asserted','agent_inferred','imported','derived')),
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  PRIMARY KEY(scope, fact)`
+
+const MEMORY_META_V11_TABLE = `CREATE TABLE memory_meta(${MEMORY_META_V11_COLUMNS}) STRICT`
+
+const MEMORY_CLAIMS_V11_COLUMNS = `scope TEXT NOT NULL, fact TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('candidate','active','suspect','conflicted','quarantined','invalidated','retired','archived')),
+  epistemic_class TEXT NOT NULL CHECK(epistemic_class IN ('verified_observation','user_asserted','agent_inferred','imported','derived')),
+  typed_key TEXT, supersedes_id TEXT, user_override INTEGER NOT NULL DEFAULT 0 CHECK(user_override IN (0,1)),
+  fingerprint TEXT, recorded_at INTEGER NOT NULL, valid_until INTEGER, last_verified_at INTEGER,
+  PRIMARY KEY(scope, fact)`
+
+// Single V11 migration. Memories, evidence, memory_fts and their triggers are
+// never rebuilt; only memory_meta is recreated and checkpoints are extended.
+export const CLAIMS_AND_CARDS_SCHEMA_V11 = `
+CREATE TABLE memory_claims(${MEMORY_CLAIMS_V11_COLUMNS}) STRICT;
+CREATE INDEX memory_claims_typed_key ON memory_claims(scope, typed_key, status);
+CREATE TABLE memory_meta_new(${MEMORY_META_V11_COLUMNS}) STRICT;
+INSERT INTO memory_meta_new(scope, fact, kind, epistemic_class, created_at, updated_at)
+  SELECT scope, fact, kind, CASE origin WHEN 'explicit-user' THEN 'user_asserted' ELSE 'verified_observation' END, created_at, updated_at
+  FROM memory_meta;
+DROP TABLE memory_meta;
+ALTER TABLE memory_meta_new RENAME TO memory_meta;
+-- Migration bookkeeping only: updated_at stays 0 so backfilled metadata is not
+-- mistaken for a manual edit. Manual edits set a nonzero updated_at in place.
+INSERT OR IGNORE INTO memory_meta(scope, fact, kind, epistemic_class, created_at, updated_at)
+  SELECT scope, fact, 'fact', 'verified_observation', 0, 0
+  FROM memories WHERE active=1;
+INSERT INTO memory_claims(scope, fact, status, epistemic_class, typed_key, user_override, recorded_at, last_verified_at)
+  SELECT m.scope, m.fact,
+    CASE WHEN mm.epistemic_class='user_asserted' THEN 'active' ELSE 'suspect' END,
+    CASE WHEN mm.epistemic_class='user_asserted' THEN 'user_asserted' ELSE 'verified_observation' END,
+    CASE WHEN m.fact IN ('runner','manager') THEN 'claim:' || m.fact ELSE NULL END,
+    0, COALESCE(mm.created_at, unixepoch() * 1000),
+    CASE WHEN mm.epistemic_class='user_asserted' THEN NULL ELSE COALESCE(mm.updated_at, unixepoch() * 1000) END
+  FROM memories m
+  JOIN memory_meta mm ON mm.scope=m.scope AND mm.fact=m.fact
+  WHERE m.active=1;
+ALTER TABLE checkpoints ADD COLUMN topic_terms TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE checkpoints ADD COLUMN expires_at INTEGER;
+ALTER TABLE checkpoints ADD COLUMN card_kind TEXT NOT NULL DEFAULT 'checkpoint' CHECK(card_kind IN ('checkpoint','session_card'));
+CREATE VIRTUAL TABLE checkpoints_fts USING fts5(goal, current_state, decisions, topic_terms);
+CREATE TRIGGER cp_fts_ai AFTER INSERT ON checkpoints BEGIN
+  INSERT INTO checkpoints_fts(rowid, goal, current_state, decisions, topic_terms)
+  VALUES(new.rowid, new.goal, new.current_state, new.decisions, new.topic_terms); END;
+CREATE TRIGGER cp_fts_au AFTER UPDATE ON checkpoints BEGIN
+  DELETE FROM checkpoints_fts WHERE rowid=old.rowid;
+  INSERT INTO checkpoints_fts(rowid, goal, current_state, decisions, topic_terms)
+  VALUES(new.rowid, new.goal, new.current_state, new.decisions, new.topic_terms); END;
+CREATE TRIGGER cp_fts_ad AFTER DELETE ON checkpoints BEGIN
+  DELETE FROM checkpoints_fts WHERE rowid=old.rowid; END;
+INSERT INTO checkpoints_fts(rowid, goal, current_state, decisions, topic_terms)
+  SELECT rowid, goal, current_state, decisions, topic_terms FROM checkpoints;`
+
 export const MIGRATIONS = [
   V1_MIGRATIONS_SQL,
   MEMORY_SCHEMA_V2,
@@ -210,6 +267,7 @@ export const MIGRATIONS = [
   META_AND_LEASES_SCHEMA_V8,
   PURGE_SCHEMA_V9,
   ADMISSION_SCHEMA_V10,
+  CLAIMS_AND_CARDS_SCHEMA_V11,
 ] as const
 
 export const V2_SCHEMA_OBJECTS = [
@@ -290,3 +348,44 @@ export const V10_SCHEMA_OBJECTS = [
   'admission_items',
   'admission_items_source',
 ] as const
+
+export const V11_SCHEMA_OBJECTS = [
+  ...V10_SCHEMA_OBJECTS,
+  'memory_claims',
+  'memory_claims_typed_key',
+  'checkpoints_fts',
+  'cp_fts_ai',
+  'cp_fts_au',
+  'cp_fts_ad',
+] as const
+
+export const V11_COLUMN_CHECKS = {
+  memory_meta: {
+    required: ['scope', 'fact', 'kind', 'epistemic_class', 'created_at', 'updated_at'],
+    forbidden: ['origin'],
+    checks: [
+      "check(kind in ('fact','preference','decision','procedure','note','intention','pending_correction'))",
+      "check(epistemic_class in ('verified_observation','user_asserted','agent_inferred','imported','derived'))",
+    ],
+  },
+  memory_claims: {
+    required: [
+      'scope', 'fact', 'status', 'epistemic_class', 'typed_key', 'supersedes_id',
+      'user_override', 'fingerprint', 'recorded_at', 'valid_until', 'last_verified_at',
+    ],
+    checks: [
+      "check(status in ('candidate','active','suspect','conflicted','quarantined','invalidated','retired','archived'))",
+      "check(epistemic_class in ('verified_observation','user_asserted','agent_inferred','imported','derived'))",
+      'check(user_override in (0,1))',
+    ],
+  },
+  checkpoints: {
+    required: ['topic_terms', 'expires_at', 'card_kind'],
+    checks: ["check(card_kind in ('checkpoint','session_card'))"],
+  },
+} as const
+
+export const V11_FROZEN_DDL = {
+  memory_claims: `CREATE TABLE memory_claims(${MEMORY_CLAIMS_V11_COLUMNS}) STRICT`,
+  memory_meta: MEMORY_META_V11_TABLE,
+} as const

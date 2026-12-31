@@ -1,6 +1,10 @@
+import { purgeAuxiliaryDecision } from './admission-store.js'
+import { wrapBunDatabase } from './db.js'
+import { purgeFtsShadowTables } from './purge-hygiene.js'
 import { randomUUID } from 'node:crypto'
 import type { Database } from 'bun:sqlite'
 import { isValidScope } from './scope.js'
+import { toCheckpoint, toImportCursor, type CheckpointRow, type ImportCursorRow } from './continuity-rows.js'
 
 export const CHECKPOINT_STATUSES = ['open', 'interrupted', 'compacted', 'completed'] as const
 export type CheckpointStatus = (typeof CHECKPOINT_STATUSES)[number]
@@ -30,6 +34,9 @@ export type CheckpointRecord = {
   resumed: boolean
   createdAt: number
   updatedAt: number
+  cardKind: 'checkpoint' | 'session_card'
+  topicTerms: string[]
+  expiresAt: number | null
 }
 
 export type UpsertCheckpointInput = {
@@ -46,6 +53,9 @@ export type UpsertCheckpointInput = {
   nextSteps: readonly string[]
   memoryRefs: readonly string[]
   modelId?: string | null
+  cardKind?: 'checkpoint' | 'session_card'
+  topicTerms?: readonly string[]
+  expiresAt?: number | null
 }
 
 export type ImportCursorRecord = {
@@ -61,92 +71,6 @@ export type ImportCursorRecord = {
   importedFacts: number
   lastSessionId: string | null
   updatedAt: number
-}
-
-type CheckpointRow = {
-  id: string
-  scope: string
-  worktree: string
-  session_id: string
-  revision: number
-  status: CheckpointStatus
-  goal: string
-  current_state: string
-  completed_work: string
-  decisions: string
-  blockers: string
-  open_tasks: string
-  next_steps: string
-  memory_refs: string
-  model_id: string | null
-  resumed: number
-  created_at: number
-  updated_at: number
-}
-
-type ImportCursorRow = {
-  scope: string
-  worktree: string
-  mode: ImportMode
-  window_start: number
-  window_end: number
-  next_cursor: string | null
-  status: ImportStatus
-  processed_sessions: number
-  skipped_sessions: number
-  imported_facts: number
-  last_session_id: string | null
-  updated_at: number
-}
-
-function parseList(raw: string): string[] {
-  try {
-    const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter((item): item is string => typeof item === 'string')
-  } catch {
-    return []
-  }
-}
-
-function toCheckpoint(row: CheckpointRow): CheckpointRecord {
-  return {
-    id: row.id,
-    scope: row.scope,
-    worktree: row.worktree,
-    sessionId: row.session_id,
-    revision: row.revision,
-    status: row.status,
-    goal: row.goal,
-    currentState: row.current_state,
-    completedWork: parseList(row.completed_work),
-    decisions: parseList(row.decisions),
-    blockers: parseList(row.blockers),
-    openTasks: parseList(row.open_tasks),
-    nextSteps: parseList(row.next_steps),
-    memoryRefs: parseList(row.memory_refs),
-    modelId: row.model_id,
-    resumed: row.resumed === 1,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  }
-}
-
-function toImportCursor(row: ImportCursorRow): ImportCursorRecord {
-  return {
-    scope: row.scope,
-    worktree: row.worktree,
-    mode: row.mode,
-    windowStart: row.window_start,
-    windowEnd: row.window_end,
-    nextCursor: row.next_cursor,
-    status: row.status,
-    processedSessions: row.processed_sessions,
-    skippedSessions: row.skipped_sessions,
-    importedFacts: row.imported_facts,
-    lastSessionId: row.last_session_id,
-    updatedAt: row.updated_at,
-  }
 }
 
 export type ContinuityStore = ReturnType<typeof createContinuityStore>
@@ -183,8 +107,8 @@ export function createContinuityStore(db: Database) {
     const limit = Math.min(Math.max(opts?.limit ?? 20, 1), 50)
     const includeCompleted = opts?.includeCompleted === true
     const sql = includeCompleted
-      ? `SELECT * FROM checkpoints WHERE scope=? AND worktree=? ORDER BY resumed DESC, updated_at DESC, id DESC LIMIT ?`
-      : `SELECT * FROM checkpoints WHERE scope=? AND worktree=? AND status != 'completed' ORDER BY resumed DESC, updated_at DESC, id DESC LIMIT ?`
+      ? `SELECT * FROM checkpoints WHERE scope=? AND worktree=? AND card_kind='checkpoint' ORDER BY resumed DESC, updated_at DESC, id DESC LIMIT ?`
+      : `SELECT * FROM checkpoints WHERE scope=? AND worktree=? AND card_kind='checkpoint' AND status != 'completed' ORDER BY resumed DESC, updated_at DESC, id DESC LIMIT ?`
     return db.query<CheckpointRow, [string, string, number]>(sql).all(scope, worktree, limit).map(toCheckpoint)
   }
 
@@ -221,12 +145,13 @@ export function createContinuityStore(db: Database) {
       if (existing.worktree !== input.worktree) {
         throw new Error('Checkpoint worktree mismatch')
       }
+      if (input.cardKind === 'session_card' && existing.card_kind !== 'session_card') return toCheckpoint(existing)
       const nextRevision = existing.revision + 1
       const nextResumed = input.status === 'completed' ? 0 : existing.resumed
       db.run(
         `UPDATE checkpoints
          SET revision=?, status=?, goal=?, current_state=?, completed_work=?, decisions=?,
-             blockers=?, open_tasks=?, next_steps=?, memory_refs=?, model_id=?, resumed=?, updated_at=?
+             blockers=?, open_tasks=?, next_steps=?, memory_refs=?, model_id=?, resumed=?, updated_at=?, card_kind=?, topic_terms=?, expires_at=?
          WHERE scope=? AND id=?`,
         [
           nextRevision,
@@ -242,6 +167,9 @@ export function createContinuityStore(db: Database) {
           input.modelId ?? null,
           nextResumed,
           nowMs,
+          input.cardKind ?? 'checkpoint',
+          JSON.stringify(input.topicTerms ?? []),
+          input.cardKind === 'session_card' ? input.expiresAt ?? nowMs : null,
           input.scope,
           existing.id,
         ],
@@ -254,8 +182,8 @@ export function createContinuityStore(db: Database) {
       `INSERT INTO checkpoints(
         id, scope, worktree, session_id, revision, status, goal, current_state,
         completed_work, decisions, blockers, open_tasks, next_steps, memory_refs,
-        model_id, resumed, created_at, updated_at
-      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)`,
+        model_id, resumed, created_at, updated_at, card_kind, topic_terms, expires_at
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?)`,
       [
         id,
         input.scope,
@@ -274,9 +202,50 @@ export function createContinuityStore(db: Database) {
         input.modelId ?? null,
         nowMs,
         nowMs,
+        input.cardKind ?? 'checkpoint',
+        JSON.stringify(input.topicTerms ?? []),
+        input.cardKind === 'session_card' ? input.expiresAt ?? nowMs : null,
       ],
     )
     return getCheckpoint(input.scope, input.worktree, id)!
+  }
+
+  function listSessionCards(scope: string, worktree: string, limit: number, nowMs: number): CheckpointRecord[] {
+    assertScope(scope)
+    return db.query<CheckpointRow, [string, string, number, number]>(
+      `SELECT * FROM checkpoints WHERE scope=? AND worktree=? AND card_kind='session_card'
+       AND expires_at>? ORDER BY updated_at DESC,id LIMIT ?`,
+    ).all(scope, worktree, nowMs, Math.min(50, Math.max(1, limit))).map(toCheckpoint)
+  }
+
+  function searchSessionCards(scope: string, worktree: string, terms: readonly string[], opts: { excludeSessionId?: string; limit: number; nowMs?: number }) {
+    assertScope(scope)
+    const safe = [...new Set(terms.filter(term => /^[a-z0-9_-]{2,32}$/.test(term)))].slice(0, 12)
+    if (!safe.length) return []
+    const limit = Number.isInteger(opts.limit) ? Math.min(50, Math.max(1, opts.limit)) : 5
+    const rows = db.query<CheckpointRow & { bm25_score: number }, [string, string, string, number, string, number]>(
+      `SELECT c.*, -bm25(checkpoints_fts) AS bm25_score FROM checkpoints_fts
+       JOIN checkpoints c ON c.rowid=checkpoints_fts.rowid
+       WHERE checkpoints_fts MATCH ? AND c.scope=? AND c.worktree=? AND c.card_kind='session_card'
+         AND c.expires_at>? AND c.session_id<>? ORDER BY bm25_score DESC,c.updated_at DESC,c.id LIMIT ?`,
+    ).all(safe.map(term => `"${term}"`).join(' OR '), scope, worktree, opts.nowMs ?? Date.now(), opts.excludeSessionId ?? '', limit)
+    return rows.map(row => ({ card: toCheckpoint(row), bm25Score: row.bm25_score }))
+  }
+
+  function deleteBySession(scope: string, sessionId: string): number {
+    assertScope(scope)
+    db.exec('PRAGMA secure_delete=ON')
+    const rows = db.query<{ id: string }, [string, string]>('SELECT id FROM checkpoints WHERE scope=? AND session_id=?').all(scope, sessionId)
+    for (const row of rows) purgeAuxiliaryDecision(wrapBunDatabase(db), scope, 'checkpoint', row.id)
+    const deleted = db.run('DELETE FROM checkpoints WHERE scope=? AND session_id=?', [scope, sessionId]).changes
+    if (deleted) purgeFtsShadowTables(wrapBunDatabase(db))
+    return deleted
+  }
+
+  function revertSession(scope: string, sessionId: string, toMessageId: string): number {
+    // Cards have no raw message log to rewind. Discard the derived snapshot.
+    if (!toMessageId) return 0
+    return deleteBySession(scope, sessionId)
   }
 
   function setResumedCheckpoint(
@@ -437,6 +406,10 @@ export function createContinuityStore(db: Database) {
   }
 
   return {
+    searchSessionCards,
+    listSessionCards,
+    deleteBySession,
+    revertSession,
     continuityRevision,
     listCheckpoints,
     getCheckpoint,

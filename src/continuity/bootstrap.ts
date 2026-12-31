@@ -2,9 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import {
   deterministicUuid,
-  extractCommandFromToolInput,
   extractVerifiedProjectFacts,
-  isSuccessfulToolResult,
 } from '../learning/capture.js'
 import type { ContinuityStore, ImportCursorRecord, ImportMode } from '../storage/continuity-store.js'
 import type { LeaseStore } from '../storage/lease-store.js'
@@ -40,89 +38,20 @@ function sameDirectory(rawDir: string | undefined, expectedCanonical: string): b
   }
 }
 
-function messageTimestamp(msg: Record<string, unknown>): number | undefined {
-  const time = msg.time
-  if (!time || typeof time !== 'object') return undefined
-  const t = time as { completed?: unknown; created?: unknown }
-  if (typeof t.completed === 'number' && Number.isFinite(t.completed)) return t.completed
-  if (typeof t.created === 'number' && Number.isFinite(t.created)) return t.created
-  return undefined
-}
-
-function inWindow(ts: number | undefined, cursor: ImportCursorRecord): boolean {
-  if (cursor.mode === 'all') return true
-  if (ts === undefined) return true
-  return ts >= cursor.windowStart && ts <= cursor.windowEnd
-}
-
-type VerifiedCommandCandidate = {
+export type BootstrapToolCommand = {
   command: string
   kind: 'tool' | 'shell'
   sourceKey: string
   forkSourceKey?: string
   taskKey: string
+  timestamp?: number
 }
 
-function extractVerifiedCommandsFromSession(
+export type ExtractSessionCommands = (
   session: SessionInfoLike,
   messages: ReadonlyArray<unknown>,
-  cursor: ImportCursorRecord,
-): VerifiedCommandCandidate[] {
-  const candidates: VerifiedCommandCandidate[] = []
-  const forkId = session.fork?.sessionID
-
-  for (const rawMsg of messages) {
-    if (!rawMsg || typeof rawMsg !== 'object') continue
-    const msg = rawMsg as Record<string, unknown>
-    if (!inWindow(messageTimestamp(msg), cursor)) continue
-
-    if (msg.type === 'shell') {
-      if (
-        msg.status === 'exited' &&
-        msg.exit === 0 &&
-        typeof msg.command === 'string' &&
-        typeof msg.shellID === 'string'
-      ) {
-        candidates.push({
-          command: msg.command,
-          kind: 'shell',
-          sourceKey: `${session.id}:${msg.shellID}`,
-          forkSourceKey: forkId ? `${forkId}:${msg.shellID}` : undefined,
-          taskKey: session.id,
-        })
-      }
-      continue
-    }
-
-    if (msg.type === 'assistant' && Array.isArray(msg.content)) {
-      const msgId = typeof msg.id === 'string' ? msg.id : session.id
-      for (const rawPart of msg.content) {
-        if (!rawPart || typeof rawPart !== 'object') continue
-        const part = rawPart as {
-          type?: unknown
-          id?: unknown
-          name?: unknown
-          state?: { status?: unknown; input?: unknown; metadata?: unknown }
-        }
-        if (part.type !== 'tool' || typeof part.id !== 'string' || typeof part.name !== 'string') continue
-        if (!part.state || typeof part.state !== 'object') continue
-        const status = typeof part.state.status === 'string' ? part.state.status : ''
-        if (!isSuccessfulToolResult(status, part.state)) continue
-        const command = extractCommandFromToolInput(part.name, part.state.input)
-        if (!command) continue
-        candidates.push({
-          command,
-          kind: 'tool',
-          sourceKey: `${session.id}:${part.id}`,
-          forkSourceKey: forkId ? `${forkId}:${part.id}` : undefined,
-          taskKey: `${session.id}:${msgId}`,
-        })
-      }
-    }
-  }
-
-  return candidates
-}
+  cursor?: { mode: ImportMode; windowStart: number; windowEnd: number },
+) => BootstrapToolCommand[]
 
 export type BootstrapRunner = ReturnType<typeof createBootstrapRunner>
 
@@ -148,6 +77,7 @@ export function createBootstrapRunner(deps: {
     cursor?: { next?: string | null }
   }>
   getSessionContext: (sessionID: string) => Promise<ReadonlyArray<unknown>>
+  extractSessionCommands: ExtractSessionCommands
   isBusy: () => boolean
   leaseStore?: LeaseStore
   leaseOwner?: string
@@ -294,7 +224,7 @@ export function createBootstrapRunner(deps: {
           leaseHeld = false
           break
         }
-        const commands = extractVerifiedCommandsFromSession(session, messages, current)
+        const commands = deps.extractSessionCommands(session, messages, current)
         let importedForSession = 0
 
         for (let i = commands.length - 1; i >= 0; i--) {
@@ -326,6 +256,7 @@ export function createBootstrapRunner(deps: {
             task: deterministicUuid('task', cmd.taskKey),
             revision,
             facts,
+            epistemicClass: 'imported',
           })
           if (commit && commit() !== false) {
             for (const name of factNames) seenFacts.add(name)

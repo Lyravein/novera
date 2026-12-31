@@ -3,6 +3,8 @@ import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, r
 import { join } from 'node:path'
 import { z } from 'zod'
 import { validateMemoryBody } from '../privacy/filter.js'
+import { TYPED_KEY_PATTERN } from '../storage/claims-store.js'
+import { CLAIM_STATUSES, EPISTEMIC_CLASSES } from '../claims/state-machine.js'
 import type { BackupStore, ExportedMemoryRecord, RestoreMode } from '../storage/backup-store.js'
 import { isSafeOwnerFileStat, syncDirectorySafe } from '../storage/fs-guard.js'
 import { MEMORY_KINDS, type MemoryKind } from '../storage/private-memory.js'
@@ -14,7 +16,7 @@ const MAX_ARCHIVE_PROJECTS = 16
 
 const ArchiveManifest = z.strictObject({
   archiveVersion: z.literal(1),
-  schemaVersion: z.number().int().min(1).max(3),
+  schemaVersion: z.number().int().min(1).max(4),
   createdAt: z.number().int().nonnegative(),
   scopeKind: z.enum(['project', 'global']),
   counts: z.strictObject({
@@ -29,7 +31,7 @@ const SourceRef = z.strictObject({
   task: z.string().min(1).max(128),
 })
 
-const ArchiveMemoryLine = z.strictObject({
+const ArchiveMemoryLineV3 = z.strictObject({
   fact: z.string().min(1).max(128),
   revision: z.number().int().positive(),
   body: z.string(),
@@ -38,6 +40,31 @@ const ArchiveMemoryLine = z.strictObject({
   createdAt: z.number().int().nonnegative(),
   updatedAt: z.number().int().nonnegative(),
   sources: z.array(SourceRef).max(64),
+})
+
+const ArchiveMemoryLineV4 = z.strictObject({
+  fact: z.string().min(1).max(128),
+  revision: z.number().int().positive(),
+  body: z.string(),
+  kind: z.enum(MEMORY_KINDS),
+  origin: z.enum(['verified-project', 'explicit-user']),
+  epistemicClass: z.enum(EPISTEMIC_CLASSES),
+  status: z.enum(CLAIM_STATUSES),
+  typedKey: z.string().regex(TYPED_KEY_PATTERN).nullable(),
+  userOverride: z.boolean(),
+  fingerprint: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+  recordedAt: z.number().int().nonnegative(),
+  validUntil: z.number().int().nullable(),
+  lastVerifiedAt: z.number().int().nullable(),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+  sources: z.array(SourceRef).max(MAX_ARCHIVE_JSONL_LINES),
+}).refine(rec => {
+  if ((rec.origin === 'explicit-user') !== (rec.epistemicClass === 'user_asserted')) return false
+  // V1-V3 identifiers were opaque, even when they started with "assert:".
+  if (rec.typedKey && rec.fact.startsWith('assert:')) return rec.origin === 'explicit-user' && rec.fact === 'assert:' + rec.typedKey
+  if (rec.fact === 'runner' || rec.fact === 'manager' || rec.typedKey !== null) return rec.typedKey === 'claim:' + rec.fact
+  return true
 })
 
 const ArchiveProjectLine = z.strictObject({
@@ -182,7 +209,7 @@ export function exportScopeToZip(
   const manifestData = Buffer.from(
     JSON.stringify({
       archiveVersion: 1,
-      schemaVersion: 3,
+      schemaVersion: 4,
       createdAt: Math.trunc(nowMs),
       scopeKind,
       counts,
@@ -294,8 +321,37 @@ export function stageRestoreArchive(
 
     manifest = ArchiveManifest.parse(JSON.parse(entries.get('manifest.json')!.toString('utf8')))
     projects = z.array(ArchiveProjectLine).max(MAX_ARCHIVE_PROJECTS).parse(JSON.parse(entries.get('projects/projects.json')!.toString('utf8')))
-    records = parseJsonl(entries.get('memory/memories.jsonl')!, ArchiveMemoryLine)
+    const memorySchema = manifest.schemaVersion <= 3 ? ArchiveMemoryLineV3 : ArchiveMemoryLineV4
+    records = parseJsonl(entries.get('memory/memories.jsonl')!, memorySchema).map((rec) => {
+      if ('epistemicClass' in rec) return rec as ExportedMemoryRecord
+      const legacy = rec as z.infer<typeof ArchiveMemoryLineV3>
+      const epistemicClass = legacy.origin === 'explicit-user' ? 'user_asserted' : 'imported'
+      return {
+        ...legacy,
+        epistemicClass,
+        status: epistemicClass === 'user_asserted' ? 'active' : 'suspect',
+        typedKey: legacy.fact === 'runner' || legacy.fact === 'manager' ? `claim:${legacy.fact}` : null,
+        userOverride: false,
+        fingerprint: null,
+        recordedAt: legacy.createdAt,
+        validUntil: null,
+        lastVerifiedAt: null,
+      }
+    })
     evidenceLines = parseJsonl(entries.get('learning/evidence.jsonl')!, ArchiveEvidenceLine)
+    if (manifest.schemaVersion === 4) {
+      const facts = new Set<string>()
+      const evidence = new Set(evidenceLines.map(e => JSON.stringify([e.fact, e.source, e.task])))
+      if (evidence.size !== evidenceLines.length) return { ok: false, code: 'invalid' }
+      for (const rec of records) {
+        if (facts.has(rec.fact)) return { ok: false, code: 'invalid' }
+        facts.add(rec.fact)
+        for (const ref of rec.sources) {
+          if (!evidence.delete(JSON.stringify([rec.fact, ref.source, ref.task]))) return { ok: false, code: 'invalid' }
+        }
+      }
+      if (evidence.size) return { ok: false, code: 'invalid' }
+    }
 
     if (
       manifest.counts.projects !== projects.length ||
@@ -330,7 +386,9 @@ export function stageRestoreArchive(
       skippedExcluded++
       continue
     }
-    if (rec.origin === 'verified-project' && rec.sources.length === 0) {
+    if (rec.origin === 'verified-project' &&
+        (rec.epistemicClass === 'verified_observation' || rec.epistemicClass === undefined) &&
+        (rec.status ?? 'active') === 'active' && rec.sources.length === 0) {
       skippedUncertain++
       continue
     }
@@ -338,12 +396,13 @@ export function stageRestoreArchive(
       skippedFiltered++
       continue
     }
-    if (mode !== 'replace' && (seenFacts.has(rec.fact) || seenBodies.has(rec.body))) {
+    const identity = JSON.stringify([rec.origin, rec.kind, rec.body])
+    if (mode !== 'replace' && (seenFacts.has(rec.fact) || (!rec.typedKey && seenBodies.has(identity)))) {
       skippedDuplicate++
       continue
     }
     seenFacts.add(rec.fact)
-    seenBodies.add(rec.body)
+    if (!rec.typedKey) seenBodies.add(identity)
     toImport++
   }
 

@@ -1,3 +1,4 @@
+import type { ClaimsStore } from '../storage/claims-store.js'
 import { formatCheckpointLines } from '../continuity/checkpoint.js'
 import { queryGraphifySummary } from '../integrations/graphify.js'
 import { selectCompanionLines } from '../skills/companions.js'
@@ -35,11 +36,12 @@ type ChatInput = TraceInput & {
 }
 
 export function createContextRetriever(deps: SourceStores & {
+  claims?: Pick<ClaimsStore, 'hasConflictedMatches'>
   traceBuffer?: AdmissionTraceBuffer
   surfacePolicy?: SurfacePolicy
   privateStore: Pick<PrivateMemoryStore, 'scopeRevision' | 'searchTerms' | 'list'> & Partial<Pick<PrivateMemoryStore, 'searchTermsWithScores'>>
   grants: Pick<GrantStore, 'policyRevision' | 'canDisclose'>
-  continuity?: Pick<ContinuityStore, 'continuityRevision' | 'getResumedCheckpoint' | 'listCheckpoints'>
+  continuity?: Pick<ContinuityStore, 'continuityRevision' | 'getResumedCheckpoint' | 'listCheckpoints'> & Partial<Pick<ContinuityStore, 'searchSessionCards'>>
   learning?: Pick<LearningStore, 'learningRevision' | 'getSettings' | 'listProcedures' | 'hasProactiveNotice' | 'recordProactiveNotice'>
   skills?: Pick<SkillStore, 'skillRevision' | 'listCompanions'>
   companionsReady?: () => boolean
@@ -156,9 +158,15 @@ export function createContextRetriever(deps: SourceStores & {
     let checkpointGroup: { lines: string[]; sources: ReferenceSource[] } | undefined
     let checkpointRefs: MemoryReferenceSource[] = []
     let checkpointMaxChars = 0
+    const decisionBodies = new Map<string, string>()
+    const renderCheckpoint = (cp: CheckpointRecord, refs: readonly MemoryReferenceSource[], maxChars: number) => {
+      const allowedBodies = new Set(refs.map(ref => decisionBodies.get(ref.fact)).filter(Boolean))
+      const safe = cp.cardKind === 'session_card' ? { ...cp, decisions: cp.decisions.filter(body => allowedBodies.has(body)) } : cp
+      return formatCheckpointLines(safe, { activeFactKeys: new Set(refs.map(ref => ref.fact)), maxChars, nowMs })
+    }
     if (continuity && worktree) {
       const resumed = continuity.getResumedCheckpoint(scope, worktree)
-      const owned = (cp: CheckpointRecord) => cp.scope === scope && cp.worktree === worktree && cp.status !== 'completed'
+      const owned = (cp: CheckpointRecord) => cp.scope === scope && cp.worktree === worktree && cp.status !== 'completed' && cp.cardKind !== 'session_card'
       if (resumed && owned(resumed)) selectedCheckpoint = resumed
       else if (sessionId && terms.length) {
         open = continuity.listCheckpoints(scope, worktree, { includeCompleted: false, limit: 10 })
@@ -171,6 +179,11 @@ export function createContextRetriever(deps: SourceStores & {
             return false
           })
         if (open.length === 1) selectedCheckpoint = open[0]
+        if (!selectedCheckpoint && !open.length) {
+          selectedCheckpoint = continuity.searchSessionCards?.(scope, worktree, terms, { excludeSessionId: sessionId, limit: 1, nowMs })
+            .map(row => row.card).find(cp => cp.scope === scope && cp.worktree === worktree && cp.sessionId !== sessionId &&
+              cp.cardKind === 'session_card' && cp.expiresAt !== null && cp.expiresAt > (nowMs ?? Date.now()))
+        }
       }
     }
     if (selectedCheckpoint && duplicate(selectedCheckpoint.goal)) {
@@ -182,11 +195,16 @@ export function createContextRetriever(deps: SourceStores & {
     attempt.budgetTokens = budget.maxTokens
     const search = (scopeKind: CandidateInput['scopeKind'], scope: string, limit: number): CandidateInput[] => {
       if (!memory) return []
+      const active = (item: CandidateInput['item']) => (item.status ?? 'active') === 'active'
+      // Eligibility is applied before LIMIT in the store so inactive matches
+      // cannot crowd out an active match; keep the filter for custom stores.
       if (deps.privateStore.searchTermsWithScores) {
         return deps.privateStore.searchTermsWithScores(scope, terms, { limit })
+          .filter(row => active(row.item))
           .map(row => ({ ...row, scopeKind, scope }))
       }
       return deps.privateStore.searchTerms(scope, terms, { limit })
+        .filter(active)
         .map((item, rankIndex) => ({ item, rankIndex, scopeKind, scope }))
     }
     const candidates = [...search('project', scope, budget.maxItems), ...search('global', GLOBAL_SCOPE, Math.min(4, budget.maxItems))]
@@ -229,18 +247,18 @@ export function createContextRetriever(deps: SourceStores & {
     if (selectedCheckpoint) {
       const activeRefs: MemoryReferenceSource[] = []
       if (enabled('memory') && selectedCheckpoint.memoryRefs.length) {
-        const wanted = new Set(selectedCheckpoint.memoryRefs)
-        for (const item of deps.privateStore.list(scope, { limit: 50, offset: 0 }).items) {
-          if (item.scope === scope && wanted.has(item.fact) && disclose(scope, dataClassFor('project', item))) {
+        for (const fact of new Set(selectedCheckpoint.memoryRefs)) {
+          const item = deps.privateStore.getByFact(scope, fact)
+          if (item && item.scope === scope && item.status === 'active' &&
+              disclose(scope, dataClassFor('project', item))) {
+            if (item.kind === 'decision' && item.epistemicClass === 'user_asserted') decisionBodies.set(fact, item.body)
             activeRefs.push(memorySource(item, dataClassFor('project', item)))
           }
         }
       }
       checkpointRefs = activeRefs
       checkpointMaxChars = budget.checkpointMaxChars
-      const lines = formatCheckpointLines(selectedCheckpoint, {
-        activeFactKeys: new Set(activeRefs.map(ref => ref.fact)), maxChars: budget.checkpointMaxChars, nowMs,
-      })
+      const lines = renderCheckpoint(selectedCheckpoint, activeRefs, budget.checkpointMaxChars)
       checkpointGroup = append(lines, [checkpointSource(selectedCheckpoint, activeRefs)])
     } else if (open.length > 1) {
       append([`- [handoff/available] Multiple open handoffs (${open.length}) exist for this worktree; run /novera resume to choose.`],
@@ -288,7 +306,7 @@ export function createContextRetriever(deps: SourceStores & {
     const memoryMatches = (source: MemoryReferenceSource) => {
       if (typeof deps.privateStore.getByFact !== 'function') return true
       const current = deps.privateStore.getByFact(source.scope, source.fact)
-      return !!current && current.revision === source.revision &&
+      return !!current && (current.status ?? 'active') === 'active' && current.revision === source.revision &&
         memorySource(current, source.dataClass).signature === source.signature
     }
     const validateSources = () => {
@@ -298,8 +316,11 @@ export function createContextRetriever(deps: SourceStores & {
       const selectedCurrent = selected.map(candidate =>
         memoryMatches(memorySource(candidate.item, dataClassFor(candidate.scopeKind, candidate.item))))
       const refsCurrent = checkpointRefs.map(memoryMatches)
+      const cpCurrent = selectedCheckpoint && deps.continuity?.getCheckpoint(scope, worktree!, selectedCheckpoint.id)
+      const checkpointCurrent = !selectedCheckpoint || !!cpCurrent && sourceSignature(cpCurrent) === sourceSignature(selectedCheckpoint) &&
+        (cpCurrent.cardKind !== 'session_card' || cpCurrent.expiresAt !== null && cpCurrent.expiresAt > (nowMs ?? Date.now()))
       const validationAfter = snapshot()
-      if (selectedCurrent.some(current => !current) || refsCurrent.some(current => !current) ||
+      if (!checkpointCurrent || selectedCurrent.some(current => !current) || refsCurrent.some(current => !current) ||
         validationAfter !== validationBefore || validationAfter !== initial || blocked()) {
         return undefined
       }
@@ -332,6 +353,8 @@ export function createContextRetriever(deps: SourceStores & {
     }
     if (!validated || validated.authority.mutated) return gateBlocked()
     const { authority, projectAllowedFinal } = validated
+    if (selectedCheckpoint?.cardKind === 'session_card' &&
+        (selectedCheckpoint.expiresAt === null || selectedCheckpoint.expiresAt <= authority.freshNow)) return gateBlocked()
     const rechecked = selected.filter((_, index) => authority.allowed[index])
     const currentRefs = checkpointRefs.filter((_, index) =>
       authority.allowed[selected.length + index])
@@ -344,9 +367,7 @@ export function createContextRetriever(deps: SourceStores & {
       if (row?.decision === 'filtered_budget') row.decision = 'filtered_grant'
     }
     if (checkpointGroup && selectedCheckpoint && currentRefs.length !== checkpointRefs.length) {
-      checkpointGroup.lines = formatCheckpointLines(selectedCheckpoint, {
-        activeFactKeys: new Set(currentRefs.map(ref => ref.fact)), maxChars: checkpointMaxChars, nowMs,
-      })
+      checkpointGroup.lines = renderCheckpoint(selectedCheckpoint, currentRefs, checkpointMaxChars)
       checkpointGroup.sources = [checkpointSource(selectedCheckpoint, currentRefs)]
       handoffLines.length = 0
       for (const group of auxiliary) handoffLines.push(...group.lines)
@@ -383,7 +404,8 @@ export function createContextRetriever(deps: SourceStores & {
     else {
       const decisions = new Set([...attempt.items.values()].map(row => row.decision))
       const reason = decisions.has('filtered_budget') ? 'budget_too_small' : decisions.has('filtered_grant') ? 'gate_blocked' :
-        decisions.has('filtered_duplicate') ? 'duplicate_of_context' : decisions.size ? 'below_threshold' : 'no_candidates'
+        decisions.has('filtered_duplicate') ? 'duplicate_of_context' : decisions.size ? 'below_threshold' :
+        projectAllowed && deps.claims?.hasConflictedMatches(scope, terms) ? 'conflicted_only' : 'no_candidates'
       attempt.finish('abstained', reason)
     }
     return block

@@ -3,7 +3,7 @@ import { beginAdmission, sessionDigest, type AdmissionTraceBuffer, type TraceInp
 import { GLOBAL_SCOPE } from '../storage/scope.js'
 import { computeContextBudget, type ContextBudgetMode } from './budget.js'
 import type { createContextRetriever } from './context.js'
-import { finalizeSourceAuthority, sourcePermissionChecks, sourcesAuthorityStamp, sourcesContentCurrent, sourcesGeneration, type ReferenceSource, type SourceStores } from './reference-sources.js'
+import { finalizeSourceAuthority, sourcePermissionChecks, sourcesAuthorityStamp, sourcesContentCurrent, sourcesUnexpired, sourcesGeneration, type ReferenceSource, type SourceStores } from './reference-sources.js'
 
 export type TurnTrigger = 'first_turn' | 'new_user_turn' | 'post_compaction' | 'scope_shift' | 'budget_shift' | 'hard_invalidation'
 
@@ -133,7 +133,7 @@ export function createTurnRetriever(stores: SourceStores & { traceBuffer?: Admis
           const authority = finalizeSourceAuthority(stores, input, {
             stamp, blocked, checks, nowMs: finalNow,
           })
-          if (current && beforeValidation === afterValidation && policy === key.revisionVector &&
+          if (current && sourcesUnexpired(prior.sources, authority.freshNow) && beforeValidation === afterValidation && policy === key.revisionVector &&
               !authority.mutated && authority.allowed.every(Boolean)) {
             reused = true
             break

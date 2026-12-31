@@ -93,6 +93,13 @@ export async function startLocalControlServer(deps: {
       send(socket, res.ok ? { id: req.id, ok: true, data: res.data } : { id: req.id, ok: false, code: res.code })
       return
     }
+    if (req.op === 'read.claims' || req.op === 'read.session_cards') {
+      const res = req.op === 'read.claims'
+        ? deps.approvals.readClaims(viewer, deps.projectScope, req.payload)
+        : deps.approvals.readSessionCards(viewer, deps.projectScope, req.payload)
+      send(socket, res.ok ? { id: req.id, ok: true, data: res.data } : { id: req.id, ok: false, code: res.code })
+      return
+    }
     if (req.op === 'read.checkpoints') {
       const res = deps.approvals.readCheckpoints(viewer, deps.projectScope, req.payload)
       send(socket, res.ok ? { id: req.id, ok: true, data: res.data } : { id: req.id, ok: false, code: res.code })

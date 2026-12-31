@@ -11,6 +11,9 @@ export type NoveraCommandCategory =
 export type NoveraCommandKind = 'help' | 'health' | 'panel' | 'private'
 
 export type PrivateCommandName =
+  | 'claims'
+  | 'assert'
+  | 'cards'
   | 'memory'
   | 'remember'
   | 'edit'
@@ -48,6 +51,8 @@ const COMMAND_ROWS: ReadonlyArray<readonly [NoveraCommandName, NoveraCommandCate
   ['stats', 'Overview', 'private', 'View retrieval latency, token estimates, and 7-day trends'],
   ['panel', 'Overview', 'panel', 'Toggle the Novera side panel or dashboard view'],
   ['memory', 'Memory & Privacy', 'private', 'Browse and inspect project or global memories'],
+  ['claims', 'Memory & Privacy', 'private', 'Inspect project claims, resolve conflicts and unpin choices'],
+  ['assert', 'Memory & Privacy', 'private', 'Save a structured project choice with confirmation'],
   ['remember', 'Memory & Privacy', 'private', 'Save an explicit project memory with preview and confirmation'],
   ['edit', 'Memory & Privacy', 'private', 'Edit an existing project or global memory'],
   ['forget', 'Memory & Privacy', 'private', 'Delete a memory and block re-import from older backups'],
@@ -56,6 +61,7 @@ const COMMAND_ROWS: ReadonlyArray<readonly [NoveraCommandName, NoveraCommandCate
   ['learn', 'Learning', 'private', 'Inspect or invalidate learned procedures'],
   ['skills', 'Skills', 'private', 'Manage learned skills, rollbacks, and manual skill companions'],
   ['handoff', 'Continuity', 'private', 'Save a worktree-scoped session handoff checkpoint'],
+  ['cards', 'Continuity', 'private', 'Browse or search recent session cards in this worktree'],
   ['resume', 'Continuity', 'private', 'Resume or complete an open handoff checkpoint'],
   ['import', 'Continuity', 'private', 'Manage bounded 30-day historical session import'],
   ['relink', 'Continuity', 'private', 'Relink memories from a moved or renamed project folder'],

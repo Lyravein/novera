@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import server from '@lyravein/novera'
+import { extractVerifiedCommandsFromHostMessages } from '../../dist/adapters/opencode/messages.js'
 import { createBootstrapRunner } from '../../dist/continuity/bootstrap.js'
 import { resetOperationalLogForTests } from '../../dist/diagnostics/logger.js'
 import { createIdleLearningScheduler } from '../../dist/learning/scheduler.js'
@@ -255,6 +256,7 @@ test('createBootstrapRunner acquires, renews, and releases per-scope leases and 
         if (opts.onContext) opts.onContext()
         return []
       },
+      extractSessionCommands: extractVerifiedCommandsFromHostMessages,
       isBusy: () => false,
       leaseStore,
       leaseOwner: owner,

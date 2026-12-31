@@ -26,10 +26,16 @@ import {
 } from '../storage/purge.js'
 import type { SkillStore } from '../storage/skill-store.js'
 import { validateDestination, validateMemoryBody } from './filter.js'
+import { TYPED_KEY_PATTERN, type ClaimsStore } from '../storage/claims-store.js'
+import { parseExplicitDecision } from '../storage/manual-decisions.js'
+import { GLOBAL_SCOPE, isValidScope } from '../storage/scope.js'
 
 export type ScopeKind = 'project' | 'global'
 
 export type MemoryApprovalAction =
+  | { type: 'claim.assert'; scopeKind: 'project'; typedKey: string; value: string }
+  | { type: 'claim.resolve'; scopeKind: 'project'; typedKey: string; resolution: 'keep_user' | 'accept_observed' }
+  | { type: 'claim.unpin'; scopeKind: 'project'; typedKey: string }
   | { type: 'remember'; scopeKind: ScopeKind; allowGlobal?: boolean; kind: MemoryKind; body: string }
   | { type: 'edit'; scopeKind: ScopeKind; allowGlobal?: boolean; fact: string; body: string }
   | { type: 'forget'; scopeKind: ScopeKind; allowGlobal?: boolean; fact: string }
@@ -73,6 +79,7 @@ function artifactLabel(artifact: { kind: 'snapshot' | 'backup'; name: string }):
 }
 
 export function previewMemoryAction(deps: {
+  claims?: ClaimsStore
   privateStore: Pick<PrivateMemoryStore, 'list' | 'getByFact'>
   grants: Pick<GrantStore, 'get'>
   backup?: BackupStore
@@ -94,6 +101,37 @@ export function previewMemoryAction(deps: {
     }
   | { ok: false; code: 'unavailable' | 'invalid' | 'rejected' } {
   const { privateStore, grants, backup, listProjects, dataDir, db, purge, resolvedScope, projectScope, action } = deps
+
+  if (action.type === 'claim.assert' || action.type === 'claim.resolve' || action.type === 'claim.unpin') {
+    if (!deps.claims || action.scopeKind !== 'project' || resolvedScope === GLOBAL_SCOPE || !isValidScope(resolvedScope)) {
+      return { ok: false, code: 'unavailable' }
+    }
+    const key = action.typedKey
+    if (!TYPED_KEY_PATTERN.test(key)) return { ok: false, code: 'invalid' }
+    const label = key.slice(6)
+    if (action.type === 'claim.assert') {
+      const value = action.value.trim()
+      const checked = validateMemoryBody(label + ': ' + value)
+      if (!checked.ok) return { ok: false, code: checked.reason === 'sensitive' ? 'rejected' : 'invalid' }
+      if (!value || /[\r\n]/.test(value) || ((label === 'runner' || label === 'manager') &&
+          !parseExplicitDecision('decision', checked.body))) return { ok: false, code: 'invalid' }
+      return { ok: true, normalizedAction: { ...action, value }, summary: 'Assert ' + checked.body,
+        consequences: 'Updates the project assertion and clears any prior pin. Disagreements are withheld for review.' }
+    }
+    if (action.type === 'claim.unpin') {
+      const owner = privateStore.getByFact(resolvedScope, 'assert:' + key)
+      if (!owner?.userOverride || owner.typedKey !== key || owner.epistemicClass !== 'user_asserted') return { ok: false, code: 'unavailable' }
+      return { ok: true, normalizedAction: action, summary: 'Unpin ' + owner.body,
+        consequences: 'Allows conflicting observations to reopen review.' }
+    }
+    const { user: owner, probe: observed } = deps.claims.conflictChoices(resolvedScope, key)
+    const keep = action.resolution === 'keep_user'
+    if (!(keep ? owner : observed)) return { ok: false, code: 'unavailable' }
+    return { ok: true, normalizedAction: action,
+      summary: 'Owner: ' + (owner?.body ?? 'unavailable') + '\nObserved: ' + (observed?.body ?? 'unavailable'),
+      consequences: keep ? 'Pin the owner choice and retire any conflicting observation.'
+        : 'Accept the observation and retire any conflicting assertion.' }
+  }
 
   if (action.type === 'remember') {
     const checked = validateMemoryBody(action.body)
@@ -184,7 +222,7 @@ export function previewMemoryAction(deps: {
       summary: `${modeLabel} ${candidate.memoryCount} memories, ${candidate.procedureCount} procs, ${candidate.skillCount} skills`,
       consequences: candidate.existsOnDisk
         ? 'Copies memories, procedures, and skills into current project while keeping worktree checkpoints and grants separate.'
-        : 'Moves memories, procedures, skills, and open handoffs from the missing folder and removes the orphan project.',
+        : 'Moves memories, procedures, skills, open handoffs and unexpired session cards, then removes the orphan project.',
     }
   }
 
@@ -237,6 +275,7 @@ export function previewMemoryAction(deps: {
 }
 
 export function commitMemoryAction(deps: {
+  claims?: ClaimsStore
   afterCommit?: (fn: () => void) => void
   privateStore: Pick<PrivateMemoryStore, 'remember' | 'edit' | 'forget'>
   grants: Pick<GrantStore, 'create' | 'revoke'>
@@ -287,6 +326,18 @@ export function commitMemoryAction(deps: {
     nowMs,
   } = deps
 
+  if (action.type === 'claim.assert') {
+    if (!deps.claims) return null
+    deps.claims.assertStructuredClaim(resolvedScope, { typedKey: action.typedKey, value: action.value,
+      kind: action.typedKey.startsWith('claim:pref:') ? 'preference' : 'decision' }, nowMs)
+    return {}
+  }
+  if (action.type === 'claim.resolve') {
+    return deps.claims?.resolveConflict(resolvedScope, action.typedKey, action.resolution) ? {} : null
+  }
+  if (action.type === 'claim.unpin') {
+    return deps.claims?.unpinUserOverride(resolvedScope, action.typedKey) ? {} : null
+  }
   if (action.type === 'remember') {
     const item = privateStore.remember(resolvedScope, { kind: action.kind, body: action.body }, nowMs)
     return { item }

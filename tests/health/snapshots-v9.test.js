@@ -132,7 +132,7 @@ test('V10 validates the full trace schema, preserves V9 evidence and rolls back 
   const raw = new DatabaseSync(':memory:')
   const db = createShim(raw)
   try {
-    assert.equal(MIGRATIONS.length, 10)
+    assert.equal(MIGRATIONS.length, 11)
     raw.exec('PRAGMA application_id=0x4e4f5641; PRAGMA foreign_keys=ON;')
     for (const [i, sql] of MIGRATIONS.slice(0, 9).entries()) {
       raw.exec(sql)
@@ -156,6 +156,9 @@ test('V10 validates the full trace schema, preserves V9 evidence and rolls back 
     }
     raw.exec(MIGRATIONS[9])
     raw.exec(ledger)
+    assert.equal(checkSchema(db), 'ok')
+    raw.exec('INSERT INTO novera_migrations VALUES (11, unixepoch()); PRAGMA user_version=11')
+    raw.exec(MIGRATIONS[10])
     assert.equal(checkSchema(db), 'ok')
     assert.equal(raw.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
     assert.deepEqual(raw.prepare('PRAGMA foreign_key_check').all(), [])

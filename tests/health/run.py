@@ -8,6 +8,17 @@ repo = Path(__file__).resolve().parents[2]
 version = json.loads((repo / 'package.json').read_text())['version']
 
 
+def parse_opencode_version(output):
+    match = re.fullmatch(
+        r'(?:opencode )?v?((0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)'
+        r'(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+        r'(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?'
+        r'(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)', output.strip())
+    if not match or int(match[2]) < 2:
+        raise RuntimeError('Expected a valid OpenCode version with major version >= 2')
+    return match[1]
+
+
 def stop(proc):
     if proc and proc.poll() is None:
         proc.terminate()
@@ -75,6 +86,10 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
             raise ValueError('NOVERA_OPENCODE_BIN must be an absolute path to an executable named opencode')
         env['PATH'] = str(host.parent) + os.pathsep + env['PATH']
 
+    host_version = parse_opencode_version(subprocess.check_output(
+        ['opencode', '--version'], cwd=project, env=env, text=True,
+        stderr=subprocess.PIPE, timeout=30))
+
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
@@ -132,8 +147,8 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
         try:
             wait(listening)
             info = json.loads(api('get', '/api/info'))
-            if info['pid'] != server.pid or info['version'] != '2.5.1':
-                raise RuntimeError('Expected isolated OpenCode 2.5.1')
+            if info['pid'] != server.pid or info['version'] != host_version:
+                raise RuntimeError(f'Expected isolated OpenCode {host_version} with PID {server.pid}')
             return server
         except Exception:
             stop(server)
@@ -163,7 +178,8 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
             assert db.stat().st_mode & 0o777 == 0o600
             print('PASS: concurrent locations and private permissions')
             info = json.loads(api('get', '/api/info'))
-            assert info['pid'] == server.pid and info['version'] == '2.5.1'
+            assert info['pid'] == server.pid and info['version'] == host_version, (
+                f'Expected isolated OpenCode {host_version} with PID {server.pid}')
             identity = {key: info[key] for key in ('pid', 'hostname', 'urls')}
             subprocess.run(['/usr/bin/node', observer / 'live-purge.js'], cwd=project, env=env,
                            input=json.dumps(identity), text=True, check=True, timeout=45)
@@ -419,9 +435,9 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
             stop(tui)
             with closing(sqlite3.connect(db)) as connection:
                 assert connection.execute('PRAGMA journal_mode').fetchone() == ('wal',)
-                assert connection.execute('PRAGMA user_version').fetchone() == (10,)
+                assert connection.execute('PRAGMA user_version').fetchone() == (11,)
                 rows = connection.execute('SELECT * FROM novera_migrations').fetchall()
-                assert [row[0] for row in rows] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+                assert [row[0] for row in rows] == list(range(1, 12))
                 assert connection.execute(
                     'SELECT evolution_mode FROM skill_settings',
                 ).fetchone() == ('semi-automatic',)
@@ -487,7 +503,7 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                 assert copy.execute('PRAGMA user_version').fetchone() == (1,)
                 assert copy.execute('SELECT * FROM novera_migrations').fetchall() == [(1,123)]
             with closing(sqlite3.connect(db)) as upgraded:
-                assert upgraded.execute('PRAGMA user_version').fetchone() == (10,)
+                assert upgraded.execute('PRAGMA user_version').fetchone() == (11,)
             print('PASS: recoverable pre-upgrade v1->v10 snapshot including committed WAL data')
             db.unlink()
             for extra in db.parent.glob('novera.db*'):
@@ -529,7 +545,7 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                 assert copy2.execute('PRAGMA user_version').fetchone() == (2,)
                 assert copy2.execute('SELECT * FROM novera_migrations').fetchall() == [(1, 123), (2, 456)]
             with closing(sqlite3.connect(db)) as upgraded2:
-                assert upgraded2.execute('PRAGMA user_version').fetchone() == (10,)
+                assert upgraded2.execute('PRAGMA user_version').fetchone() == (11,)
             print('PASS: recoverable pre-upgrade v2->v10 snapshot')
             server = launch(log)
             assert doctor(project) == expected
@@ -585,7 +601,7 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                 assert copy3.execute('PRAGMA user_version').fetchone() == (3,)
                 assert copy3.execute('SELECT * FROM novera_migrations').fetchall() == [(1, 123), (2, 456), (3, 789)]
             with closing(sqlite3.connect(db)) as upgraded3:
-                assert upgraded3.execute('PRAGMA user_version').fetchone() == (10,)
+                assert upgraded3.execute('PRAGMA user_version').fetchone() == (11,)
                 tables = {r[0] for r in upgraded3.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall()}
                 assert {'checkpoints', 'import_cursors', 'import_seen_sessions'}.issubset(tables)
             print('PASS: recoverable pre-upgrade v3->v10 snapshot')
@@ -658,7 +674,7 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                 assert copy4.execute('PRAGMA user_version').fetchone() == (4,)
                 assert copy4.execute('SELECT * FROM novera_migrations').fetchall() == [(1, 123), (2, 456), (3, 789), (4, 999)]
             with closing(sqlite3.connect(db)) as upgraded4:
-                assert upgraded4.execute('PRAGMA user_version').fetchone() == (10,)
+                assert upgraded4.execute('PRAGMA user_version').fetchone() == (11,)
                 tables5 = {r[0] for r in upgraded4.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall()}
                 assert {'learning_settings', 'episodes', 'procedures', 'procedure_evidence', 'learning_jobs', 'proactive_notices'}.issubset(tables5)
             print('PASS: recoverable pre-upgrade v4->v10 snapshot')
@@ -770,7 +786,7 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                 assert copy5.execute('PRAGMA user_version').fetchone() == (5,)
                 assert copy5.execute('SELECT * FROM novera_migrations').fetchall() == [(1, 123), (2, 456), (3, 789), (4, 999), (5, 1111)]
             with closing(sqlite3.connect(db)) as upgraded5:
-                assert upgraded5.execute('PRAGMA user_version').fetchone() == (10,)
+                assert upgraded5.execute('PRAGMA user_version').fetchone() == (11,)
                 tables6 = {r[0] for r in upgraded5.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall()}
                 assert {'skill_settings', 'skills', 'skill_versions', 'skill_evaluations', 'skill_companions'}.issubset(tables6)
             print('PASS: recoverable pre-upgrade v5->v10 snapshot')
@@ -912,7 +928,7 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                 assert copy6.execute('PRAGMA user_version').fetchone() == (6,)
                 assert copy6.execute('SELECT * FROM novera_migrations').fetchall() == [(1, 123), (2, 456), (3, 789), (4, 999), (5, 1111), (6, 2222)]
             with closing(sqlite3.connect(db)) as upgraded6:
-                assert upgraded6.execute('PRAGMA user_version').fetchone() == (10,)
+                assert upgraded6.execute('PRAGMA user_version').fetchone() == (11,)
                 tables7 = {r[0] for r in upgraded6.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall()}
                 assert {'retrieval_metrics', 'novera_meta', 'scheduler_leases'}.issubset(tables7)
             print('PASS: recoverable pre-upgrade v6->v10 snapshot')
@@ -1069,7 +1085,7 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
                     (1, 123), (2, 456), (3, 789), (4, 999), (5, 1111), (6, 2222), (7, 3333)
                 ]
             with closing(sqlite3.connect(db)) as upgraded7:
-                assert upgraded7.execute('PRAGMA user_version').fetchone() == (10,)
+                assert upgraded7.execute('PRAGMA user_version').fetchone() == (11,)
                 tables8 = {r[0] for r in upgraded7.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall()}
                 assert {'novera_meta', 'scheduler_leases'}.issubset(tables8)
                 assert upgraded7.execute(
@@ -1097,13 +1113,13 @@ with tempfile.TemporaryDirectory(prefix='novera-', dir=os.environ.get('NOVERA_TM
             stop(server)
             snapshot_v9, = db.parent.glob('novera.db.v9.*.db')
             assert snapshot_v9.stat().st_mode & 0o777 == 0o600
-            for path, schema in [(snapshot_v9, 9), (db, 10)]:
+            for path, schema in [(snapshot_v9, 9), (db, 11)]:
                 with closing(sqlite3.connect(path)) as conn:
                     assert conn.execute('PRAGMA user_version').fetchone() == (schema,)
                     assert conn.execute('PRAGMA integrity_check').fetchone() == ('ok',)
                     assert conn.execute('PRAGMA foreign_key_check').fetchall() == []
                     assert conn.execute('SELECT version FROM novera_migrations ORDER BY version').fetchall() == [(n,) for n in range(1, schema + 1)]
-                    assert conn.execute("SELECT count(*) FROM sqlite_schema WHERE name='admission_events'").fetchone() == (schema - 9,)
+                    assert conn.execute("SELECT count(*) FROM sqlite_schema WHERE name='admission_events'").fetchone() == (int(schema >= 10),)
                     assert conn.execute("SELECT count(*) FROM memory_fts WHERE memory_fts MATCH 'cedar'").fetchone() == (1,)
                     assert conn.execute('SELECT * FROM evidence').fetchall() == [('global', 'source', 1)]
                     assert conn.execute('SELECT content_sha256 FROM restore_exclusions').fetchone() == ('excluded',)

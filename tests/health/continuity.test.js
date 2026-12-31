@@ -3,6 +3,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { extractVerifiedCommandsFromHostMessages } from '../../dist/adapters/opencode/messages.js'
 import { createBootstrapRunner, DEFAULT_RECENT_WINDOW_MS } from '../../dist/continuity/bootstrap.js'
 import {
   buildAutomatedCheckpointDraft,
@@ -196,6 +197,7 @@ test('createBootstrapRunner enforces 30d window, worktree isolation, deduplicati
       privateStore: { nextFactRevision: () => 1 },
       listSessions: async () => ({ data: sessions, cursor: { next: null } }),
       getSessionContext: async (id) => contexts[id] ?? [],
+      extractSessionCommands: extractVerifiedCommandsFromHostMessages,
       isBusy: () => busy,
       now: () => nowMs,
     })
@@ -311,6 +313,7 @@ test('createBootstrapRunner does not overwrite live or newer facts and respects 
           { type: 'shell', shellID: 'sh-old', command: 'npm jest', status: 'exited', exit: 0, time: { completed: nowMs - 2000 } },
         ]
       },
+      extractSessionCommands: extractVerifiedCommandsFromHostMessages,
       isBusy: () => false,
       now: () => nowMs,
     })

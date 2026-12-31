@@ -1,3 +1,6 @@
+import { reconcileScopeTypedClaims } from './claims-store.js'
+import { reconcileExplicitDecisions } from './manual-decisions.js'
+import { normalizeBodyHash, purgeFtsShadowTables } from './purge-hygiene.js'
 import { purgeScopeDecisions } from './admission-store.js'
 import { wrapBunDatabase } from './db.js'
 import { randomUUID } from 'node:crypto'
@@ -62,11 +65,10 @@ export function listRelinkCandidates(db: Database, currentScopeId: string): Proj
       "SELECT count(*) AS cnt FROM skills WHERE scope=? AND status IN ('draft','active')",
       row.id,
     )
-    const checkpointCount = countByScope(
-      db,
-      "SELECT count(*) AS cnt FROM checkpoints WHERE scope=? AND status != 'completed'",
-      row.id,
-    )
+    const existsOnDisk = existsSync(row.directory)
+    const checkpointCount = existsOnDisk ? 0 : db.query<{ cnt: number }, [string, number]>(
+      `SELECT count(*) AS cnt FROM checkpoints WHERE scope=? AND (` + MIGRATABLE_CHECKPOINT + ')',
+    ).get(row.id, Date.now())?.cnt ?? 0
     if (memoryCount === 0 && procedureCount === 0 && skillCount === 0 && checkpointCount === 0) {
       continue
     }
@@ -76,7 +78,7 @@ export function listRelinkCandidates(db: Database, currentScopeId: string): Proj
       canonicalRoot: row.canonical_root,
       directory: row.directory,
       createdAt: row.created_at,
-      existsOnDisk: existsSync(row.directory),
+      existsOnDisk,
       memoryCount,
       procedureCount,
       skillCount,
@@ -94,6 +96,9 @@ export function listRelinkCandidates(db: Database, currentScopeId: string): Proj
   })
   return candidates
 }
+
+const MIGRATABLE_CHECKPOINT = `(card_kind='checkpoint' AND status!='completed') OR
+  (card_kind='session_card' AND expires_at>?)`
 
 /**
  * Relink (move if source folder no longer exists, otherwise copy) scoped memories, procedures,
@@ -120,6 +125,11 @@ export function relinkProjectScope(
       'INSERT OR IGNORE INTO exclusions(scope, source) SELECT ?, source FROM exclusions WHERE scope=?',
       [toScopeId, fromScopeId],
     )
+    db.run(
+      'INSERT OR IGNORE INTO restore_exclusions SELECT ?, content_sha256, fact, purged_at FROM restore_exclusions WHERE scope=?',
+      [toScopeId, fromScopeId],
+    )
+    const forgotten = db.query('SELECT 1 FROM restore_exclusions WHERE scope=? AND content_sha256=?')
     const excluded = new Set(
       db.query<{ source: string }, [string]>('SELECT source FROM exclusions WHERE scope=?')
         .all(toScopeId)
@@ -140,7 +150,11 @@ export function relinkProjectScope(
       'SELECT id, fact, revision, body FROM memories WHERE scope=? AND active=1',
     ).all(fromScopeId)
     for (const mem of activeMemories) {
-      if (excluded.has(`fact:${mem.fact}`)) continue
+      if (excluded.has(`fact:${mem.fact}`) || forgotten.get(toScopeId, normalizeBodyHash(mem.body))) continue
+      const evRows = db.query<{ source: string }, [string, number]>(
+        'SELECT source FROM evidence WHERE scope=? AND memory=?',
+      ).all(fromScopeId, mem.id)
+      if (evRows.some(ev => excluded.has(ev.source))) continue
       const existing = db.query<{ id: number }, [string, string]>(
         'SELECT id FROM memories WHERE scope=? AND fact=? AND active=1',
       ).get(toScopeId, mem.fact)
@@ -154,22 +168,43 @@ export function relinkProjectScope(
       const newMemId = Number(inserted.lastInsertRowid)
       migratedMemories++
 
-      const meta = db.query<{ kind: string; origin: string; created_at: number; updated_at: number }, [string, string]>(
-        'SELECT kind, origin, created_at, updated_at FROM memory_meta WHERE scope=? AND fact=?',
+      const meta = db.query<{ kind: string; epistemic_class: string; created_at: number; updated_at: number }, [string, string]>(
+        'SELECT kind, epistemic_class, created_at, updated_at FROM memory_meta WHERE scope=? AND fact=?',
       ).get(fromScopeId, mem.fact)
       if (meta) {
         db.run(
-          'INSERT OR IGNORE INTO memory_meta(scope, fact, kind, origin, created_at, updated_at) VALUES(?,?,?,?,?,?)',
-          [toScopeId, mem.fact, meta.kind, meta.origin, meta.created_at, meta.updated_at],
+          'INSERT OR IGNORE INTO memory_meta(scope, fact, kind, epistemic_class, created_at, updated_at) VALUES(?,?,?,?,?,?)',
+          [toScopeId, mem.fact, meta.kind, meta.epistemic_class, meta.created_at, meta.updated_at],
         )
       }
-      const evRows = db.query<{ source: string }, [string, number]>(
-        'SELECT source FROM evidence WHERE scope=? AND memory=?',
-      ).all(fromScopeId, mem.id)
+      const claim = db.query<{
+        status: string
+        epistemic_class: string
+        typed_key: string | null
+        supersedes_id: string | null
+        user_override: number
+        fingerprint: string | null
+        recorded_at: number
+        valid_until: number | null
+        last_verified_at: number | null
+      }, [string, string]>(
+        `SELECT status, epistemic_class, typed_key, supersedes_id, user_override, fingerprint,
+                recorded_at, valid_until, last_verified_at FROM memory_claims WHERE scope=? AND fact=?`,
+      ).get(fromScopeId, mem.fact)
+      if (claim) {
+        db.run(
+          `INSERT OR IGNORE INTO memory_claims(
+             scope, fact, status, epistemic_class, typed_key, supersedes_id, user_override,
+             fingerprint, recorded_at, valid_until, last_verified_at
+           ) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+          [
+            toScopeId, mem.fact, claim.status, claim.epistemic_class, claim.typed_key, claim.supersedes_id,
+            claim.user_override, claim.fingerprint, claim.recorded_at, claim.valid_until, claim.last_verified_at,
+          ],
+        )
+      }
       for (const ev of evRows) {
-        if (!excluded.has(ev.source)) {
-          db.run('INSERT OR IGNORE INTO evidence(scope, source, memory) VALUES(?,?,?)', [toScopeId, ev.source, newMemId])
-        }
+        db.run('INSERT OR IGNORE INTO evidence(scope, source, memory) VALUES(?,?,?)', [toScopeId, ev.source, newMemId])
       }
     }
 
@@ -362,6 +397,8 @@ export function relinkProjectScope(
       [toScopeId, fromScopeId],
     )
 
+    reconcileExplicitDecisions(wrapBunDatabase(db), toScopeId)
+    reconcileScopeTypedClaims(wrapBunDatabase(db), toScopeId)
     let migratedCheckpoints = 0
     if (mode === 'move') {
       const cps = db.query<{
@@ -380,21 +417,30 @@ export function relinkProjectScope(
         resumed: number
         created_at: number
         updated_at: number
-      }, [string]>(
-        "SELECT * FROM checkpoints WHERE scope=? AND status != 'completed'",
-      ).all(fromScopeId)
+        topic_terms: string
+        expires_at: number | null
+        card_kind: string
+      }, [string, number]>(
+        'SELECT * FROM checkpoints WHERE scope=? AND (' + MIGRATABLE_CHECKPOINT + ')',
+      ).all(fromScopeId, nowMs)
       for (const cp of cps) {
+        // A card may carry decision text and FTS terms from an excluded or superseded memory.
+        if (cp.card_kind === 'session_card' && db.query(`SELECT 1 FROM json_each(?) ref
+          WHERE NOT EXISTS (SELECT 1 FROM memories old JOIN memories dest
+            ON dest.fact=old.fact AND dest.body=old.body AND dest.scope=? AND dest.active=1
+            WHERE old.scope=? AND old.active=1 AND old.fact=ref.value)`)
+          .get(cp.memory_refs, toScopeId, fromScopeId)) continue
         const res = db.run(
           `INSERT OR IGNORE INTO checkpoints(
             id, scope, worktree, session_id, revision, status, goal, current_state,
             completed_work, decisions, blockers, open_tasks, next_steps, memory_refs,
-            model_id, resumed, created_at, updated_at
-          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+            model_id, resumed, created_at, updated_at, topic_terms, expires_at, card_kind
+          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
           [
             randomUUID(), toScopeId, toWorktree, cp.session_id, cp.revision, cp.status,
             cp.goal, cp.current_state, cp.completed_work, cp.decisions, cp.blockers,
             cp.open_tasks, cp.next_steps, cp.memory_refs, cp.model_id, cp.resumed,
-            cp.created_at, cp.updated_at,
+            cp.created_at, cp.updated_at, cp.topic_terms, cp.expires_at, cp.card_kind,
           ],
         )
         if (res.changes > 0) migratedCheckpoints++
@@ -402,18 +448,19 @@ export function relinkProjectScope(
 
       purgeScopeDecisions(wrapBunDatabase(db), fromScopeId, true)
       for (const table of [
-        'retrieval_metrics', 'memories', 'memory_meta', 'observations', 'pending', 'exclusions',
+        'retrieval_metrics', 'memories', 'memory_meta', 'memory_claims', 'observations', 'pending', 'exclusions',
         'procedures', 'skills', 'skill_companions', 'episodes', 'checkpoints',
         'learning_jobs', 'proactive_notices', 'learning_settings', 'skill_settings',
-        'generations',
+        'disclosure_grants', 'policy_revisions', 'import_cursors', 'import_seen_sessions',
+        'generations', 'restore_exclusions', 'scheduler_leases',
       ]) {
         db.run(`DELETE FROM ${table} WHERE scope=?`, [fromScopeId])
       }
       db.run('DELETE FROM projects WHERE id=?', [fromScopeId])
+      purgeFtsShadowTables(wrapBunDatabase(db))
     }
 
     db.run('INSERT INTO generations(scope, epoch) VALUES(?,1) ON CONFLICT(scope) DO UPDATE SET epoch=epoch+1', [toScopeId])
-    void nowMs
 
     return {
       sourceScopeId: fromScopeId,

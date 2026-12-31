@@ -1,4 +1,4 @@
-import { purgeFactDecisions } from './admission-store.js'
+import { purgeAuxiliaryDecision, purgeFactDecisions } from './admission-store.js'
 import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
@@ -33,6 +33,14 @@ export function purgeFtsShadowTables(db: SqliteDb): { mode: 'secure-delete' | 'r
     mode = 'rebuild'
   }
   db.run("INSERT INTO memory_fts(memory_fts) VALUES('rebuild')")
+  if (db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='checkpoints_fts'").get()) {
+    try {
+      db.run("INSERT INTO checkpoints_fts(checkpoints_fts, rank) VALUES('secure-delete', 1)")
+    } catch {
+      // FTS5 secure-delete unsupported; rebuild below still scrubs deleted terms.
+    }
+    db.run("INSERT INTO checkpoints_fts(checkpoints_fts) VALUES('rebuild')")
+  }
   return { mode }
 }
 
@@ -192,11 +200,29 @@ export function recordBodyTombstones(
   return inserted
 }
 
+/** Remove derived cards that could retain a forgotten or redacted decision body. */
+export function purgeFactSessionCards(db: SqliteDb, scope: string, fact: string): number {
+  if (!db.query("SELECT 1 FROM pragma_table_info('checkpoints') WHERE name='card_kind'").get()) return 0
+  const rows = db.query<{ id: string }>(`SELECT c.id FROM checkpoints c
+    WHERE c.scope=? AND c.card_kind='session_card' AND EXISTS (
+      SELECT 1 FROM json_each(CASE WHEN json_valid(c.memory_refs) THEN c.memory_refs ELSE '[]' END) r WHERE r.value IN (?,?))`)
+    .all(scope, fact, `fact:${fact}`)
+  if (!rows.length) return 0
+  db.exec('PRAGMA secure_delete=ON')
+  for (const row of rows) {
+    purgeAuxiliaryDecision(db, scope, 'checkpoint', row.id)
+    db.run('DELETE FROM checkpoints WHERE scope=? AND id=?', [scope, row.id])
+  }
+  purgeFtsShadowTables(db)
+  return rows.length
+}
+
 export function forgetFactSql(db: SqliteDb, scope: string, fact: string): boolean {
   const exists = db.query<{ one: number }, [string, string]>(
     'SELECT 1 AS one FROM memories WHERE scope=? AND fact=? LIMIT 1',
   ).get(scope, fact)
   if (!exists) return false
+  purgeFactSessionCards(db, scope, fact)
   purgeFactDecisions(db, scope, fact)
   db.run(
     'INSERT OR IGNORE INTO exclusions(scope, source) SELECT scope, source FROM pending WHERE scope=? AND fact=?',
@@ -225,6 +251,9 @@ export function forgetFactSql(db: SqliteDb, scope: string, fact: string): boolea
     [scope],
   )
   db.run('DELETE FROM memory_meta WHERE scope=? AND fact=?', [scope, fact])
+  if (db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_claims'").get()) {
+    db.run('DELETE FROM memory_claims WHERE scope=? AND fact=?', [scope, fact])
+  }
   db.run(
     'INSERT INTO generations(scope, epoch) VALUES(?,1) ON CONFLICT(scope) DO UPDATE SET epoch=epoch+1',
     [scope],

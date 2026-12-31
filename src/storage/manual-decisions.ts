@@ -37,12 +37,46 @@ export function hasMemoryMeta(db: SqliteDb): boolean {
   return Boolean(db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_meta'").get())
 }
 
+function hasColumn(db: SqliteDb, table: string, column: string): boolean {
+  const statement = db.query(`PRAGMA table_info(${table})`)
+  try {
+    return statement.all().some((row) => String((row as { name?: unknown }).name ?? '') === column)
+  } finally {
+    statement.finalize?.()
+  }
+}
+
+/** True when memory_meta uses the V11 epistemic_class taxonomy instead of legacy origin. */
+export function usesEpistemicMeta(db: SqliteDb): boolean {
+  return hasMemoryMeta(db) && hasColumn(db, 'memory_meta', 'epistemic_class')
+}
+
+export function hasMemoryClaims(db: SqliteDb): boolean {
+  return Boolean(db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_claims'").get())
+}
+
+function explicitUserPredicate(db: SqliteDb): string {
+  return usesEpistemicMeta(db) ? "mm.epistemic_class='user_asserted'" : "mm.origin='explicit-user'"
+}
+
+function verifiedAutomaticPredicate(db: SqliteDb): string {
+  return usesEpistemicMeta(db)
+    ? "mm.fact IS NOT NULL AND mm.epistemic_class='verified_observation' AND mm.updated_at=0"
+    : "mm.fact IS NOT NULL AND mm.origin='verified-project' AND mm.updated_at=0"
+}
+
+function legacyDecisionPredicate(db: SqliteDb): string {
+  return hasMemoryClaims(db) ? `AND NOT EXISTS (SELECT 1 FROM memory_claims tc
+    WHERE tc.scope=m.scope AND tc.fact=m.fact AND tc.typed_key IS NOT NULL
+      AND m.fact='assert:' || tc.typed_key)` : ''
+}
+
 export function findExplicitDecision(db: SqliteDb, scope: string, fact: string): ExplicitDecision | undefined {
   if (!hasMemoryMeta(db)) return undefined
   const rows = db.query<{ body: string }, [string, string]>(
     `SELECT m.body FROM memories m
      JOIN memory_meta mm ON mm.scope=m.scope AND mm.fact=m.fact
-     WHERE m.scope=? AND m.active=1 AND mm.origin='explicit-user' AND mm.kind='decision'
+     WHERE m.scope=? AND m.active=1 AND ${explicitUserPredicate(db)} AND mm.kind='decision' ${legacyDecisionPredicate(db)}
        AND instr(m.body, ?) > 0`,
   ).all(scope, `${fact}:`)
   for (const row of rows) {
@@ -64,7 +98,9 @@ export function retireConflictingAutomaticFacts(
       `SELECT m.id, m.body FROM memories m
        LEFT JOIN memory_meta mm ON mm.scope=m.scope AND mm.fact=m.fact
        WHERE m.scope=? AND m.fact=? AND m.active=1
-         AND (mm.fact IS NULL OR (mm.origin='verified-project' AND mm.updated_at=0))`,
+         AND (mm.fact IS NULL OR (${verifiedAutomaticPredicate(db)}))
+         ${hasMemoryClaims(db) ? `AND NOT EXISTS (SELECT 1 FROM memory_claims mc
+           WHERE mc.scope=m.scope AND mc.fact=m.fact AND mc.user_override=1)` : ''}`,
     ).all(scope, fact)
     : db.query<{ id: number; body: string }, [string, string]>(
       'SELECT m.id, m.body FROM memories m WHERE m.scope=? AND m.fact=? AND m.active=1',
@@ -79,10 +115,24 @@ export function retireConflictingAutomaticFacts(
   db.run(`DELETE FROM evidence WHERE scope=? AND memory IN (${placeholders})`, [scope, ...ids])
   db.run(`DELETE FROM memories WHERE id IN (${placeholders})`, ids)
   if (metaTable) {
-    db.run(
-      "DELETE FROM memory_meta WHERE scope=? AND fact=? AND origin='verified-project' AND updated_at=0",
-      [scope, fact],
-    )
+    if (usesEpistemicMeta(db)) {
+      db.run(
+        "DELETE FROM memory_meta WHERE scope=? AND fact=? AND epistemic_class='verified_observation' AND updated_at=0",
+        [scope, fact],
+      )
+    } else {
+      db.run(
+        "DELETE FROM memory_meta WHERE scope=? AND fact=? AND origin='verified-project' AND updated_at=0",
+        [scope, fact],
+      )
+    }
+    if (hasMemoryClaims(db)) {
+      db.run(
+        `DELETE FROM memory_claims WHERE scope=? AND fact=?
+           AND epistemic_class<>'user_asserted' AND user_override=0`,
+        [scope, fact],
+      )
+    }
   }
   db.run(
     `DELETE FROM observations WHERE scope=? AND NOT EXISTS
@@ -97,7 +147,7 @@ export function reconcileExplicitDecisions(db: SqliteDb, scope: string): boolean
   const rows = db.query<{ body: string }, [string]>(
     `SELECT DISTINCT m.body FROM memories m
      JOIN memory_meta mm ON mm.scope=m.scope AND mm.fact=m.fact
-     WHERE m.scope=? AND m.active=1 AND mm.origin='explicit-user' AND mm.kind='decision'`,
+     WHERE m.scope=? AND m.active=1 AND ${explicitUserPredicate(db)} AND mm.kind='decision' ${legacyDecisionPredicate(db)}`,
   ).all(scope)
   const seen = new Set<string>()
   let changed = false

@@ -18,6 +18,7 @@ export function createServerApprovals(storage: Awaited<ReturnType<typeof openSto
     db: storage.db,
     grants: storage.grants,
     backup: storage.backupStore,
+    claims: storage.claims,
     continuity: storage.continuity,
     learning: storage.learning,
     skills: storage.skills,
