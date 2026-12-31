@@ -56,7 +56,22 @@ Disallowed transition: `archived` to `active` by actor `system` with trigger `au
 | Sanitized episode summaries | 90 days; preserve validated lessons first |
 | Open tasks | Until completed |
 | Completed checkpoints | 30 days |
+| Automatic Session Cards | Up to 14 days, isolated by project and worktree |
 | Durable preferences, decisions, validated knowledge | Long term, subject to correction and deletion |
 | Skills | Active version plus five previous versions proposed |
 
 `forget` differs from archive. Remove associated index/cache entries, revisit derived records and disable unsupported skills. Prevent bootstrap from reviving forgotten sources. Explain the separate lifecycle of original OpenCode history and existing backups.
+
+## Alpha 3 owner controls and portability
+
+In the local OpenCode terminal, use `/novera assert runner=pytest` or `/novera assert manager=bun` for a known runner or package manager. Use the private `/novera assert` dialog for a custom choice such as `pref:style=concise` or `cfg:target=local`. Review the preview before confirming. The panel displays conflicts. Open `/novera claims` to keep and pin the owner choice, accept the observation, or remove a pin. Both sides stay out of automatic context during review.
+
+Use `/novera cards` to search by topic or browse recent cards. Automatic cards contain normalized tool outcomes and explicit decision references, never conversation text. Manual handoffs take priority. A move transfers eligible cards and open handoffs. A copy keeps worktree history separate. Neither operation grants outbound access.
+
+V4 ZIP archives carry memory evidence and claim metadata. A legacy V1 through V3 restore maps project observations to suspect imports pending verification and keeps explicit owner choices active. Replacing memories removes derived cards that refer to old decisions. Existing backup files have a separate retention lifecycle.
+
+## Alpha 3 decision gate
+
+Run `npm run build` followed by `bun test ./tests/evaluation/eval-v0.bun.mjs ./tests/evaluation/alpha3-gate.bun.mjs`. Both test suites must pass and the decision gate must print `GATE_PASS: true` before Alpha 4 or conditional 0.1.4 work proceeds.
+
+The offline gate checks rendered context using disposable SQLite stores. It requires zero privacy or purge leaks, routine mid-turn mutations, stale answers in context after manifest drift, distractor regressions against empty context, and retrieval writes. It also checks manual decisions, override pinning and non-verbatim cards. The value test requires more current facts and cross-session outcomes than the frozen AGENTS.md guide under the same aggregate token budget (estimated at four characters per token). It measures context recall without making model calls.

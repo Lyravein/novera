@@ -3,6 +3,8 @@ import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, r
 import { join } from 'node:path'
 import { z } from 'zod'
 import { validateMemoryBody } from '../privacy/filter.js'
+import { TYPED_KEY_PATTERN } from '../storage/claims-store.js'
+import { CLAIM_STATUSES, EPISTEMIC_CLASSES } from '../claims/state-machine.js'
 import type { BackupStore, ExportedMemoryRecord, RestoreMode } from '../storage/backup-store.js'
 import { isSafeOwnerFileStat, syncDirectorySafe } from '../storage/fs-guard.js'
 import { MEMORY_KINDS, type MemoryKind } from '../storage/private-memory.js'
@@ -46,17 +48,23 @@ const ArchiveMemoryLineV4 = z.strictObject({
   body: z.string(),
   kind: z.enum(MEMORY_KINDS),
   origin: z.enum(['verified-project', 'explicit-user']),
-  epistemicClass: z.enum(['verified_observation', 'user_asserted', 'agent_inferred', 'imported', 'derived']),
-  status: z.enum(['candidate', 'active', 'suspect', 'conflicted', 'quarantined', 'invalidated', 'retired', 'archived']),
-  typedKey: z.string().nullable(),
+  epistemicClass: z.enum(EPISTEMIC_CLASSES),
+  status: z.enum(CLAIM_STATUSES),
+  typedKey: z.string().regex(TYPED_KEY_PATTERN).nullable(),
   userOverride: z.boolean(),
-  fingerprint: z.string().nullable(),
+  fingerprint: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
   recordedAt: z.number().int().nonnegative(),
   validUntil: z.number().int().nullable(),
   lastVerifiedAt: z.number().int().nullable(),
   createdAt: z.number().int().nonnegative(),
   updatedAt: z.number().int().nonnegative(),
-  sources: z.array(SourceRef).max(64),
+  sources: z.array(SourceRef).max(MAX_ARCHIVE_JSONL_LINES),
+}).refine(rec => {
+  if ((rec.origin === 'explicit-user') !== (rec.epistemicClass === 'user_asserted')) return false
+  // V1-V3 identifiers were opaque, even when they started with "assert:".
+  if (rec.typedKey && rec.fact.startsWith('assert:')) return rec.origin === 'explicit-user' && rec.fact === 'assert:' + rec.typedKey
+  if (rec.fact === 'runner' || rec.fact === 'manager' || rec.typedKey !== null) return rec.typedKey === 'claim:' + rec.fact
+  return true
 })
 
 const ArchiveProjectLine = z.strictObject({
@@ -331,6 +339,19 @@ export function stageRestoreArchive(
       }
     })
     evidenceLines = parseJsonl(entries.get('learning/evidence.jsonl')!, ArchiveEvidenceLine)
+    if (manifest.schemaVersion === 4) {
+      const facts = new Set<string>()
+      const evidence = new Set(evidenceLines.map(e => JSON.stringify([e.fact, e.source, e.task])))
+      if (evidence.size !== evidenceLines.length) return { ok: false, code: 'invalid' }
+      for (const rec of records) {
+        if (facts.has(rec.fact)) return { ok: false, code: 'invalid' }
+        facts.add(rec.fact)
+        for (const ref of rec.sources) {
+          if (!evidence.delete(JSON.stringify([rec.fact, ref.source, ref.task]))) return { ok: false, code: 'invalid' }
+        }
+      }
+      if (evidence.size) return { ok: false, code: 'invalid' }
+    }
 
     if (
       manifest.counts.projects !== projects.length ||
@@ -375,12 +396,13 @@ export function stageRestoreArchive(
       skippedFiltered++
       continue
     }
-    if (mode !== 'replace' && (seenFacts.has(rec.fact) || seenBodies.has(rec.body))) {
+    const identity = JSON.stringify([rec.origin, rec.kind, rec.body])
+    if (mode !== 'replace' && (seenFacts.has(rec.fact) || (!rec.typedKey && seenBodies.has(identity)))) {
       skippedDuplicate++
       continue
     }
     seenFacts.add(rec.fact)
-    seenBodies.add(rec.body)
+    if (!rec.typedKey) seenBodies.add(identity)
     toImport++
   }
 

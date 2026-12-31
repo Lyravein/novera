@@ -6,7 +6,7 @@ One-line responsibility index for modules under `src/`:
 - `src/adapters/opencode/lifecycle.ts`: OpenCode lifecycle adapter for verified capture, sanitized checkpointing, session deletion and revert cleanup, model limits, manifest checks, idle Session Card capture, and `context` injection.
 - `src/adapters/opencode/model-limits.ts`: Resolve and refresh per-location model limits for effective context budgets.
 - `src/adapters/opencode/skills.ts`: OpenCode skill publishing and event-driven reconciliation that discards stale list responses across reloads.
-- `src/tui.tsx`: OpenCode TUI plugin entrypoint registering `/novera` commands, help picker, panel/router views, and footer/sidebar status slots.
+- `src/tui.tsx`: OpenCode TUI entrypoint for private commands, structured assertion arguments, help, panels and status slots.
 - `src/rpc.ts`: Shared Zod schemas and coarse health RPC contract (`status`, `doctorSummary`).
 - `src/storage/index.ts`: SQLite initialization, owner-only path checks, WAL/FTS5 verification, and pre-migration snapshots.
 - `src/storage/db.ts`: Minimal `SqliteDb` interface and `wrapBunDatabase` adapter decoupling domain stores from `bun:sqlite`.
@@ -14,8 +14,8 @@ One-line responsibility index for modules under `src/`:
 - `src/storage/fs-guard.ts`: Cross-platform data/runtime path resolution (`XDG`/`HOME` on Linux, `LOCALAPPDATA`/`USERPROFILE\AppData\Local` on Windows), symlink/reparse-point guards, and POSIX permission/fsync helpers.
 - `src/storage/schema.ts`: Versioned SQLite DDL migrations (v1-v11) and expected schema object lists.
 - `src/storage/scope.ts`: Internal project UUID resolution from canonical real paths and host project IDs.
-- `src/storage/project-relink.ts`: Candidate discovery and transactional scope migration for moved or renamed project folders.
-- `src/storage/memory.ts`: Scoped observation admission, revision conflict resolution, forget exclusions, and FTS5 retrieval.
+- `src/storage/project-relink.ts`: Transactional claim and project migration with exclusion checks, move-only continuity transfer and orphan cleanup.
+- `src/storage/memory.ts`: Scoped observation admission with pending conflict protection, revision handling, forget exclusions and FTS5 retrieval.
 - `src/storage/admission-types.ts`: Closed admission vocabulary, event fields, scoped session digests and auxiliary identifiers.
 - `src/storage/admission-store.ts`: Bounded owner history, deletion barriers and purge of linked project, global and session decisions.
 - `src/storage/opaque-id.ts`: Deterministic memory revision identifiers derived from scope, fact and revision.
@@ -24,7 +24,7 @@ One-line responsibility index for modules under `src/`:
 - `src/storage/purge-hygiene.ts`: SQLite/FTS5/WAL purge hygiene, normalized body hashes, shared forget helpers, and outdated artifact listing/purge.
 - `src/storage/purge-content.ts`: Content-scan purge across memories, checkpoints, episodes, procedures, jobs, skills, logs, and skill files.
 - `src/storage/grants.ts`: Revocable outbound disclosure grants, policy revisions, and `canDisclose` enforcement.
-- `src/storage/backup-store.ts`: Scoped backup export, exclusion checks, pre-restore snapshot hook, and transactional restore.
+- `src/storage/backup-store.ts`: Scoped claim export and atomic restore with exclusions, snapshots and cleanup of derived cards on replacement.
 - `src/storage/continuity-store.ts`: Worktree-isolated handoff checkpoints, bounded import cursors, seen-session deduplication ledger and FTS Session Card search with expiry and cleanup.
 - `src/storage/learning-types.ts`: Learning store domain types, constants, and SQLite row mappers.
 - `src/storage/learning-procedures.ts`: Procedure lifecycle, evidence aggregation, and forget-reconciliation SQLite operations.
@@ -40,7 +40,7 @@ One-line responsibility index for modules under `src/`:
 - `src/skills/validator.ts`: Skill ID/format/safety validation, secret filtering, and manual/learned duplicate detection.
 - `src/skills/publisher.ts`: Owner-only `skills/staging/` and `skills/learned/` atomic `SKILL.md` writer and startup reconciler.
 - `src/skills/companions.ts`: Manual-skill SHA-256 fingerprint reconciliation (`needs_revalidation`/`suspended`) and companion context selection.
-- `src/storage/claims-store.ts`: Structured typed assertions, transactional conflict pairing, owner resolution, override pinning and manifest drift re-verification over `SqliteDb`.
+- `src/storage/claims-store.ts`: Shared typed key validation, structured assertions, conflict resolution, override pinning and manifest re-verification over `SqliteDb`.
 - `src/claims/fingerprint.ts`: Fixed-allowlist bounded manifest fingerprinting and conservative runner/manager inference without reading secrets files.
 - `src/claims/state-machine.ts`: Authoritative claim lifecycle transitions and legacy epistemic mappings.
 - `src/adapters/opencode/messages.ts`: Bounded OpenCode historical message extraction for bootstrap.
@@ -64,23 +64,24 @@ One-line responsibility index for modules under `src/`:
 - `src/continuity/checkpoint.ts`: Secret-filtered manual and automated checkpoint drafting, compaction staging, and stale-handoff formatting.
 - `src/continuity/bootstrap.ts`: Bounded 30-day historical import runner with cursor persistence, fork deduplication, exclusion checks, and load deferral.
 - `src/backup/zip.ts`: Zero-dependency ZIP writer/reader with CRC-32, bounds, and zip-slip/zip-bomb rejection.
-- `src/backup/archive.ts`: Portable archive export, manifest/checksum validation, secret filtering, and restore staging.
+- `src/backup/archive.ts`: V4 ZIP export, checksum and claim validation, privacy filtering and V1 through V4 restore staging.
 - `src/privacy/filter.ts`: Secret, credential, token, and control-character validation for explicit memory text and destinations.
-- `src/privacy/server-approvals.ts`: Assembles the local approval service from active server storage and project context.
-- `src/privacy/approvals.ts`: In-memory preview/commit approval engine with single-use plan tokens, TTL, and drift checks.
-- `src/privacy/approval-reads.ts`: Authorized local read handlers for memories, grants, backups, continuity, learning, skills, stats, and projects.
-- `src/privacy/memory-actions.ts`: Preview validation and transactional commit handlers for memory CRUD, disclosure grants, backups, and project relink.
+- `src/privacy/server-approvals.ts`: Wires the local approval service to project context and active stores including claims.
+- `src/privacy/approvals.ts`: Single-use owner previews, drift checks and post-commit scope invalidation for claims and other private actions.
+- `src/privacy/approval-reads.ts`: Owner-only reads including project claims and worktree-scoped, unexpired Session Cards.
+- `src/privacy/memory-actions.ts`: Validation and transactional changes for claims, memory CRUD, grants, backups and relink.
 - `src/privacy/continuity-actions.ts`: Preview validation and transactional commit handlers for handoff checkpoints and historical bootstrap controls.
 - `src/privacy/learning-actions.ts`: Preview validation and transactional commit handlers for learning settings, procedure invalidation, and retention sweeps.
 - `src/privacy/skill-actions.ts`: Preview validation and transactional commit handlers for skill evolution modes, drafts, promotions, rollbacks, evaluations, and companions.
 - `src/control/paths.ts`: Cross-platform control runtime directory, descriptor/socket/named-pipe path derivation, and stale PID pruning.
-- `src/control/protocol.ts`: Strict Zod schemas for NDJSON local control descriptors (Unix socket or Windows named pipe), requests, and responses.
-- `src/control/server.ts`: Owner-only local control server (`0600` Unix domain socket on Linux, named pipe on Windows) with per-instance token verification and reload-safe cleanup.
+- `src/control/protocol.ts`: Strict local NDJSON contracts including project-only claim previews and card queries.
+- `src/control/server.ts`: Authenticated owner-only dispatch of reads and previewed actions over a private socket or named pipe.
 - `src/control/client.ts`: Fail-closed local control client verifying loopback server info, process ownership/liveness, descriptor safety, and transport endpoint.
-- `src/ui/commands.ts`: Shared `/novera` subcommand catalog and category metadata for TUI and Desktop GUI.
+- `src/ui/commands.ts`: Shared `/novera` catalog including the terminal claim and card controls.
 - `src/ui/help.ts`: Interactive searchable `/novera help` command picker dialog for OpenCode TUI.
-- `src/ui/panel.tsx`: OpenTUI + SolidJS status badge and session panel/dashboard view for `/novera panel` and UI slots.
-- `src/ui/controls.ts`: TUI dialog flows for `/novera memory`, `remember`, `edit`, `forget`, and `grants` over local IPC.
+- `src/ui/panel.tsx`: Health badges and a local owner dashboard showing both sides of unresolved project conflicts.
+- `src/ui/controls.ts`: Location-bound private IPC command dispatch and confirmation for memory, grants and claims.
+- `src/ui/claims.ts`: Structured assertion entry, conflict resolution, unpinning and Session Card browsing in the terminal.
 - `src/ui/backup.ts`: TUI dialog flows for `/novera backup`, `backups`, `export`, and `restore` over local IPC.
 - `src/ui/continuity.ts`: TUI dialog flows for `/novera handoff`, `resume`, and `import` over local IPC.
 - `src/ui/learning.ts`: TUI dialog flows for `/novera settings`, `reflect`, and `learn` over local IPC.
@@ -92,7 +93,7 @@ One-line responsibility index for modules under `src/`:
 - `src/gui/main.ts`: Desktop Electron main-process bridge enforcing `sameMachine === true` and proxying to local control IPC (Linux Unix socket or Windows named pipe).
 - `src/gui/control-client.ts`: Desktop renderer target resolution, local control IPC client wrapper, and confirmation dialog helper.
 - `src/gui/domain-actions.ts`: Desktop GUI dialog workflows for continuity, relink, learning, skills, backups, and stats commands.
-- `src/gui/actions.ts`: Desktop GUI health, memory/grants flows, and `/novera` command dispatcher.
+- `src/gui/actions.ts`: Desktop GUI health, memory and grants dispatcher that directs terminal-only controls to OpenCode TUI.
 - `src/gui/panel.tsx`: SolidJS Desktop side panel showing project overview metrics and searchable project memories.
 - `src/gui/settings.tsx`: Native OpenCode Desktop `SettingsPage` for learning inference mode, pause, local-only disclosure, skill mode, and maintenance actions.
 

@@ -1,5 +1,6 @@
 import { reconcileScopeTypedClaims } from './claims-store.js'
 import { purgeScopeDecisions } from './admission-store.js'
+import { purgeFtsShadowTables } from './purge-hygiene.js'
 import type { Database } from 'bun:sqlite'
 import { wrapBunDatabase } from './db.js'
 import { reconcileExplicitDecisions } from './manual-decisions.js'
@@ -191,12 +192,15 @@ export function createBackupStore(
 
   function activeBodySet(scope: string): { facts: Set<string>; bodies: Set<string> } {
     assertScope(scope)
-    const rows = db.query<{ fact: string; body: string }, [string]>(
-      'SELECT fact, body FROM memories WHERE scope=? AND active=1',
+    const rows = db.query<{ fact: string; body: string; origin: string; kind: string; typed_key: string | null }, [string]>(
+      `SELECT m.fact, m.body, coalesce(mm.kind,'fact') kind, c.typed_key,
+        CASE WHEN mm.epistemic_class='user_asserted' THEN 'explicit-user' ELSE 'verified-project' END origin
+       FROM memories m LEFT JOIN memory_meta mm ON mm.scope=m.scope AND mm.fact=m.fact
+       LEFT JOIN memory_claims c ON c.scope=m.scope AND c.fact=m.fact WHERE m.scope=? AND m.active=1`,
     ).all(scope)
     return {
       facts: new Set(rows.map((r) => r.fact)),
-      bodies: new Set(rows.map((r) => r.body)),
+      bodies: new Set(rows.filter(r => !r.typed_key).map(r => JSON.stringify([r.origin, r.kind, r.body]))),
     }
   }
 
@@ -216,9 +220,13 @@ export function createBackupStore(
     try {
     if (mode === 'replace') {
       purgeScopeDecisions(wrapBunDatabase(db), scope)
+      // Decision summaries are copies of the old scope's memories.
+      db.run(`DELETE FROM checkpoints WHERE scope=? AND card_kind='session_card'
+        AND (memory_refs<>'[]' OR decisions<>'[]')`, [scope])
       db.run('DELETE FROM memories WHERE scope=?', [scope])
       db.run('DELETE FROM memory_meta WHERE scope=?', [scope])
       db.run('DELETE FROM memory_claims WHERE scope=?', [scope])
+      purgeFtsShadowTables(wrapBunDatabase(db))
       db.run('DELETE FROM pending WHERE scope=?', [scope])
       db.run(
         `DELETE FROM observations WHERE scope=? AND NOT EXISTS
@@ -249,7 +257,9 @@ export function createBackupStore(
         skippedFiltered++
         continue
       }
-      if (mode !== 'replace' && (facts.has(rec.fact) || bodies.has(rec.body))) {
+      // An assertion and an observation may agree today but have distinct provenance.
+      const identity = JSON.stringify([rec.origin, rec.kind, rec.body])
+      if (mode !== 'replace' && (facts.has(rec.fact) || (!rec.typedKey && bodies.has(identity)))) {
         skippedDuplicate++
         continue
       }
@@ -298,7 +308,7 @@ export function createBackupStore(
       }
 
       facts.add(rec.fact)
-      bodies.add(rec.body)
+      if (!rec.typedKey) bodies.add(identity)
       imported++
     }
 

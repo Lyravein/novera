@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { SanitizedCheckpointDraft } from '../continuity/checkpoint.js'
 import type { InstalledSkillRef, ValidatedSkillDraft } from '../skills/validator.js'
 import type { BackupStore, RestoreResult } from '../storage/backup-store.js'
+import type { ClaimsStore } from '../storage/claims-store.js'
+import type { CardsInput, ClaimsInput } from './approval-reads.js'
 import type { CheckpointRecord, ContinuityStore, ImportCursorRecord } from '../storage/continuity-store.js'
 import type { SqliteDb } from '../storage/db.js'
 import type { DisclosureGrant, GrantStore } from '../storage/grants.js'
@@ -105,6 +107,7 @@ export function createApprovalService(deps: {
   >
   grants: Pick<GrantStore, 'policyRevision' | 'listActive' | 'get' | 'create' | 'revoke'>
   backup?: BackupStore
+  claims?: ClaimsStore
   continuity?: ContinuityStore
   learning?: LearningStore
   skills?: SkillStore
@@ -145,6 +148,7 @@ export function createApprovalService(deps: {
       privateStore: deps.privateStore,
       grants: deps.grants,
       backup: deps.backup,
+      claims: deps.claims,
       continuity: deps.continuity,
       learning: deps.learning,
       skills: deps.skills,
@@ -224,6 +228,7 @@ export function createApprovalService(deps: {
       companionTarget = checked.companionTarget
     } else {
       const checked = previewMemoryAction({
+        claims: deps.claims,
         privateStore: deps.privateStore,
         grants: deps.grants,
         backup: deps.backup,
@@ -408,6 +413,7 @@ export function createApprovalService(deps: {
           return { committed: true as const, ...committed }
         }
         const committed = commitMemoryAction({
+          claims: deps.claims,
           afterCommit: (fn) => cleanup.push(fn),
           privateStore: deps.privateStore,
           grants: deps.grants,
@@ -431,7 +437,7 @@ export function createApprovalService(deps: {
         return { committed: true as const, ...committed }
       })
       try {
-        if (['edit', 'forget', 'purge.content', 'backup.restore', 'project.relink', 'grant.create', 'grant.revoke',
+        if (['edit', 'forget', 'claim.assert', 'claim.resolve', 'claim.unpin', 'purge.content', 'backup.restore', 'project.relink', 'grant.create', 'grant.revoke',
           'checkpoint.resume', 'checkpoint.complete', 'procedure.invalidate', 'retention.run'].includes(plan.action.type)) {
           deps.onScopeMutated?.(plan.resolvedScope)
         }
@@ -478,6 +484,8 @@ export function createApprovalService(deps: {
     readGrants: (v: TrustedViewer, ps: string, input: { scopeKind: ScopeKind; allowGlobal?: boolean }) =>
       readersFor(v).readGrants(ps, input),
     readBackups: (v: TrustedViewer, ps: string) => readersFor(v).readBackups(ps),
+    readClaims: (v: TrustedViewer, ps: string, input: ClaimsInput) => readersFor(v).readClaims(ps, input),
+    readSessionCards: (v: TrustedViewer, ps: string, input: CardsInput) => readersFor(v).readSessionCards(ps, input),
     readCheckpoints: (v: TrustedViewer, ps: string, input: { includeCompleted?: boolean; limit?: number }) =>
       readersFor(v).readCheckpoints(ps, input),
     readBootstrap: (v: TrustedViewer, ps: string) => readersFor(v).readBootstrap(ps),

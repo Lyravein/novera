@@ -2,7 +2,7 @@ import { purgeFactSessionCards } from './purge-hygiene.js'
 import type { RepoFingerprintResult } from '../claims/fingerprint.js'
 import { purgeFactDecisions } from './admission-store.js'
 import type { SqliteDb } from './db.js'
-import { hasMemoryClaims } from './manual-decisions.js'
+import { findExplicitDecision, hasMemoryClaims } from './manual-decisions.js'
 import { isValidScope } from './scope.js'
 import { deriveOpaqueMemoryId } from './opaque-id.js'
 import { CLAIM_STATUSES, type ClaimStatus, type EpistemicClass } from '../claims/state-machine.js'
@@ -25,8 +25,10 @@ export function normalizeTypedKey(namespace: string, name: string): string {
   throw new Error('Invalid typed key namespace')
 }
 
+export const TYPED_KEY_PATTERN = /^claim:(runner|manager|(?:pref|cfg):[a-z][a-z0-9_]{0,47})$/
+
 function assertKey(key: string): void {
-  if (!/^claim:(runner|manager|(?:pref|cfg):[a-z][a-z0-9_]{0,47})$/.test(key)) throw new Error('Invalid typed key')
+  if (!TYPED_KEY_PATTERN.test(key)) throw new Error('Invalid typed key')
 }
 
 function invalidate(db: SqliteDb, scope: string, facts: readonly string[]): void {
@@ -89,7 +91,9 @@ export function createClaimsStore(db: SqliteDb) {
     const limit = Number.isInteger(opts.limit) ? Math.min(100, Math.max(1, opts.limit!)) : 50
     const rows = db.query<{ scope: string; fact: string; revision: number; body: string; status: ClaimStatus; epistemic_class: EpistemicClass; typed_key: string | null; user_override: number; fingerprint: string | null; recorded_at: number; valid_until: number | null; last_verified_at: number | null }>(
       `SELECT c.*,m.revision,m.body FROM memory_claims c JOIN memories m ON m.scope=c.scope AND m.fact=c.fact AND m.active=1
-       WHERE c.scope=? ${statuses ? `AND c.status IN (${statuses.map(() => '?').join(',')})` : ''} ORDER BY c.recorded_at DESC,c.fact LIMIT ?`,
+       WHERE c.scope=? ${statuses ? `AND c.status IN (${statuses.map(() => '?').join(',')})` : ''}
+       ORDER BY (c.status='conflicted') DESC, (c.user_override=1 AND c.fact='assert:' || c.typed_key) DESC,
+         c.recorded_at DESC,c.fact LIMIT ?`,
     ).all(scope, ...(statuses ?? []), limit)
     return rows.map(row => ({ scope: row.scope, fact: row.fact, opaqueId: deriveOpaqueMemoryId(row.scope, row.fact, row.revision),
       revision: row.revision, body: row.body, status: row.status, epistemicClass: row.epistemic_class,
@@ -135,21 +139,32 @@ export function createClaimsStore(db: SqliteDb) {
     })
   }
 
-  function resolveConflict(scope: string, key: string, resolution: 'keep_user' | 'accept_observed'): boolean {
+  function conflictChoices(scope: string, key: string) {
     assertScope(scope)
     assertKey(key)
+    // Select only live alternatives. A retained, inactive claim at the destination
+    // is neither a choice nor a reason to block review of the imported side.
+    const rows = typedRows(db, scope, key)
+    const choices = rows.filter(row => row.status === 'conflicted')
+    const user = choices.find(r => r.fact === 'assert:' + key && r.epistemic_class === 'user_asserted')
+    const probe = choices.find(r => r.fact === key.slice(6) && r.epistemic_class === 'verified_observation')
+    if (rows.some(row => row.status === 'active') || (!user && findExplicitDecision(db, scope, key.slice(6)))) return {}
+    return { user, probe }
+  }
+
+  function resolveConflict(scope: string, key: string, resolution: 'keep_user' | 'accept_observed'): boolean {
     if (resolution !== 'keep_user' && resolution !== 'accept_observed') throw new Error('Invalid resolution')
     return db.runImmediate(() => {
-      const rows = typedRows(db, scope, key)
-      const user = rows.find(r => r.fact === `assert:${key}` && r.epistemic_class === 'user_asserted')
-      const probe = rows.find(r => r.fact === key.slice(6) && r.epistemic_class === 'verified_observation')
-      if (!user || !probe || user.status !== 'conflicted' || probe.status !== 'conflicted') return false
-      for (const row of [user, probe]) {
-        const chosen = resolution === 'keep_user' ? row === user : row === probe
+      const { user, probe } = conflictChoices(scope, key)
+      const selected = resolution === 'keep_user' ? user : probe
+      if (!selected) return false
+      const rows = [user, probe].filter((row): row is TypedRow => !!row)
+      for (const row of rows) {
+        const chosen = row === selected
         db.run('UPDATE memory_claims SET status=?,user_override=? WHERE scope=? AND fact=?',
           [chosen ? 'active' : 'retired', Number(chosen && row === user), scope, row.fact])
       }
-      invalidate(db, scope, [user.fact, probe.fact])
+      invalidate(db, scope, rows.map(row => row.fact))
       return true
     })
   }
@@ -204,7 +219,8 @@ export function createClaimsStore(db: SqliteDb) {
         const fact = row.typed_key === 'claim:runner' ? 'runner' : row.typed_key === 'claim:manager' ? 'manager' : undefined
         const inferred = fact && result!.inferredFacts[fact]
         if (!fact || !inferred) continue
-        if (row.body.trim() !== `${fact}: ${inferred}`) {
+        const manual = findExplicitDecision(db, scope, fact)
+        if ((manual && manual.value !== inferred) || row.body.trim() !== `${fact}: ${inferred}`) {
           db.run(`UPDATE memory_claims SET status='retired' WHERE scope=? AND fact=?`, [scope, row.fact])
           changed.push(row.fact)
           continue
@@ -242,7 +258,7 @@ export function createClaimsStore(db: SqliteDb) {
     })
   }
 
-  return { verifyScopeFingerprints, listClaims, reconcileObservationWithAssertions, assertStructuredClaim, resolveConflict, unpinUserOverride, hasConflictedMatches }
+  return { verifyScopeFingerprints, listClaims, reconcileObservationWithAssertions, assertStructuredClaim, conflictChoices, resolveConflict, unpinUserOverride, hasConflictedMatches }
 }
 
 export type ClaimsStore = ReturnType<typeof createClaimsStore>

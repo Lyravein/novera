@@ -243,7 +243,7 @@ export async function runDesktopCommand(ctx: Context, rawInput?: string): Promis
     const picked = await ctx.dialogs.select<NoveraCommandName>({
       title: 'Novera commands',
       placeholder: 'Filter /novera subcommands...',
-      options: NOVERA_COMMANDS.filter((c) => c.name !== 'help').map((c) => ({
+      options: NOVERA_COMMANDS.filter((c) => !['help', 'claims', 'assert', 'cards'].includes(c.name)).map((c) => ({
         title: `/novera ${c.name}`,
         value: c.name,
         description: c.description,
@@ -274,6 +274,10 @@ export async function runDesktopCommand(ctx: Context, rawInput?: string): Promis
     return
   }
 
+  if (['claims', 'assert', 'cards'].includes(command)) {
+    ctx.toast.show({ title: 'Use this command in the OpenCode terminal' })
+    return
+  }
   if (!isPrivateCommand(command)) {
     ctx.toast.show({
       title: 'Novera',

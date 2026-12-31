@@ -111,7 +111,8 @@ test('NOVERA_COMMANDS catalog covers help, panel, health, and all private comman
   assert.equal(isPrivateCommand('help'), false)
   assert.equal(isPrivateCommand('panel'), false)
   assert.equal(isPrivateCommand('why'), true)
-  assert.equal(PRIVATE_COMMANDS.size, 20)
+  for (const name of ['claims', 'assert', 'cards']) assert.equal(isPrivateCommand(name), true)
+  assert.equal(PRIVATE_COMMANDS.size, 23)
   for (const cmd of PRIVATE_COMMANDS) {
     assert.equal(isKnownCommand(cmd), true)
   }

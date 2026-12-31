@@ -100,9 +100,14 @@ export function scopedMemory(db: Database) {
         const accepted: Array<[string, string]> = []
         const retired = new Set<string>()
         for (const [fact, value] of claims) {
+          // A partially restored conflict still needs owner confirmation. A revision
+          // tie with no current memory remains eligible for a newer observation.
           if (claimTable && db.query(
-            'SELECT 1 FROM memory_claims WHERE scope=? AND fact=? AND user_override=1',
-          ).get(scope, fact)) continue
+            `SELECT 1 FROM memory_claims c WHERE c.scope=? AND (
+              (c.fact=? AND c.user_override=1) OR
+              (c.typed_key=? AND c.status='conflicted' AND EXISTS (
+                SELECT 1 FROM memories m WHERE m.scope=c.scope AND m.fact=c.fact AND m.active=1)))`,
+          ).get(scope, fact, typedKeyFor(fact))) continue
           if (metaTable) {
             const current = db.query<{ cls: string | null; updated_at: number | null }, [string, string]>(
               epistemic

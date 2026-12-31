@@ -198,8 +198,8 @@ export function createContinuityStore(db: Database) {
     const limit = Math.min(Math.max(opts?.limit ?? 20, 1), 50)
     const includeCompleted = opts?.includeCompleted === true
     const sql = includeCompleted
-      ? `SELECT * FROM checkpoints WHERE scope=? AND worktree=? ORDER BY resumed DESC, updated_at DESC, id DESC LIMIT ?`
-      : `SELECT * FROM checkpoints WHERE scope=? AND worktree=? AND status != 'completed' ORDER BY resumed DESC, updated_at DESC, id DESC LIMIT ?`
+      ? `SELECT * FROM checkpoints WHERE scope=? AND worktree=? AND card_kind='checkpoint' ORDER BY resumed DESC, updated_at DESC, id DESC LIMIT ?`
+      : `SELECT * FROM checkpoints WHERE scope=? AND worktree=? AND card_kind='checkpoint' AND status != 'completed' ORDER BY resumed DESC, updated_at DESC, id DESC LIMIT ?`
     return db.query<CheckpointRow, [string, string, number]>(sql).all(scope, worktree, limit).map(toCheckpoint)
   }
 
@@ -299,6 +299,14 @@ export function createContinuityStore(db: Database) {
       ],
     )
     return getCheckpoint(input.scope, input.worktree, id)!
+  }
+
+  function listSessionCards(scope: string, worktree: string, limit: number, nowMs: number): CheckpointRecord[] {
+    assertScope(scope)
+    return db.query<CheckpointRow, [string, string, number, number]>(
+      `SELECT * FROM checkpoints WHERE scope=? AND worktree=? AND card_kind='session_card'
+       AND expires_at>? ORDER BY updated_at DESC,id LIMIT ?`,
+    ).all(scope, worktree, nowMs, Math.min(50, Math.max(1, limit))).map(toCheckpoint)
   }
 
   function searchSessionCards(scope: string, worktree: string, terms: readonly string[], opts: { excludeSessionId?: string; limit: number; nowMs?: number }) {
@@ -490,6 +498,7 @@ export function createContinuityStore(db: Database) {
 
   return {
     searchSessionCards,
+    listSessionCards,
     deleteBySession,
     revertSession,
     continuityRevision,

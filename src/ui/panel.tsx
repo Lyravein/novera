@@ -1,5 +1,6 @@
 import type { Plugin } from '@opencode/plugin/tui'
 import { readOwnerPanel } from './admission.js'
+import { claimLabel, type ClaimsPage } from './claims.js'
 import { createEffect, createSignal, onCleanup, onMount } from 'solid-js'
 import { openControls } from './controls.js'
 
@@ -73,12 +74,14 @@ export function NoveraPanelView(props: {
   const [loading, setLoading] = createSignal(true)
 
   const [summary, setSummary] = createSignal<string>()
+  const [conflicts, setConflicts] = createSignal<string>()
   onMount(() => props.onRefreshHealth?.())
   createEffect(() => {
     const location = JSON.stringify(props.ctx.location)
     const status = props.status()
     setStats(undefined)
     setSummary(undefined)
+    setConflicts(undefined)
     setLoading(false)
     if (!status.ready || status.controls !== 'local-only' || status.storage !== 'ready') return
     let disposed = false
@@ -96,6 +99,9 @@ export function NoveraPanelView(props: {
         try {
           const page = await readOwnerPanel<PanelStatsSummary>(client, ac.signal, current)
           if (!page || !current() || ac.signal.aborted) return
+          const result = await client.request<ClaimsPage>('read.claims', { scopeKind: 'project', statuses: ['conflicted'] }, ac.signal)
+          if (!result.ok || !current() || ac.signal.aborted) return
+          setConflicts(result.data.claims.map(claimLabel).join('\n'))
           setStats(page.stats)
           setSummary(page.summary)
           updated = true
@@ -107,7 +113,7 @@ export function NoveraPanelView(props: {
         request = undefined
         if (!disposed) {
           setLoading(false)
-          if (!updated) { setStats(undefined); setSummary(undefined) }
+          if (!updated) { setStats(undefined); setSummary(undefined); setConflicts(undefined) }
         }
       }
     }
@@ -115,7 +121,7 @@ export function NoveraPanelView(props: {
     void refresh()
     const interval = setInterval(() => {
       if (current()) void refresh()
-      else { setStats(undefined); setSummary(undefined); request?.abort() }
+      else { setStats(undefined); setSummary(undefined); setConflicts(undefined); request?.abort() }
     }, 3000)
     onCleanup(() => {
       disposed = true
@@ -163,7 +169,8 @@ export function NoveraPanelView(props: {
       <text>{projectLine()}</text>
       <text>{retrievalLine()}</text>
       <text>Admission: {summary() ?? 'unavailable'}</text>
-      <text>Commands: /novera help | remember | memory | handoff | resume | skills | why | stats | settings | backup | doctor</text>
+      {conflicts() && <text>Review with /novera claims{'\n'}{conflicts()}</text>}
+      <text>Commands: /novera help | remember | memory | assert | claims | cards | handoff | resume | skills | why | stats | settings | backup | doctor</text>
       <text>Run /novera panel again or press Esc to close.</text>
     </box>
   )

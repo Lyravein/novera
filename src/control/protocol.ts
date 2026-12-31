@@ -2,6 +2,8 @@ import { z } from 'zod'
 import { ArchiveFilename } from '../backup/archive.js'
 import { DATA_CLASSES, DISCLOSURE_PURPOSES } from '../storage/grants.js'
 import { MEMORY_KINDS } from '../storage/private-memory.js'
+import { TYPED_KEY_PATTERN } from '../storage/claims-store.js'
+import { CLAIM_STATUSES } from '../claims/state-machine.js'
 
 export const MAX_CONTROL_LINE_BYTES = 65_536
 export const MAX_CONTROL_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -19,7 +21,11 @@ export type ControlDescriptor = z.infer<typeof ControlDescriptor>
 
 const scopeKind = z.enum(['project', 'global'])
 
+const claimTarget = { scopeKind: z.literal('project'), typedKey: z.string().regex(TYPED_KEY_PATTERN) }
 const PreviewAction = z.discriminatedUnion('type', [
+  z.strictObject({ ...claimTarget, type: z.literal('claim.assert'), value: z.string().trim().min(1).max(900) }),
+  z.strictObject({ ...claimTarget, type: z.literal('claim.resolve'), resolution: z.enum(['keep_user', 'accept_observed']) }),
+  z.strictObject({ ...claimTarget, type: z.literal('claim.unpin') }),
   z.strictObject({
     type: z.literal('remember'),
     scopeKind,
@@ -204,6 +210,16 @@ const baseEnvelope = {
 }
 
 export const ControlRequest = z.discriminatedUnion('op', [
+  z.strictObject({
+    ...baseEnvelope, op: z.literal('read.claims'),
+    payload: z.strictObject({ scopeKind: z.literal('project'), limit: z.int().min(1).max(100).optional(),
+      statuses: z.array(z.enum(CLAIM_STATUSES)).min(1).max(8).optional() }),
+  }),
+  z.strictObject({
+    ...baseEnvelope, op: z.literal('read.session_cards'),
+    payload: z.strictObject({ scopeKind: z.literal('project'), limit: z.int().min(1).max(50).optional(),
+      query: z.string().trim().min(1).max(128).optional() }),
+  }),
   z.strictObject({
     ...baseEnvelope,
     op: z.literal('read.list'),

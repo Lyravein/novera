@@ -13,6 +13,11 @@ export function claimsDb(t) {
     run: (sql, params = []) => raw.prepare(sql).run(...params),
     exec: sql => raw.exec(sql),
     transaction: fn => ({ immediate(...args) {
+      if (raw.isTransaction) {
+        raw.exec('SAVEPOINT nested_claim')
+        try { const result = fn(...args); raw.exec('RELEASE nested_claim'); return result }
+        catch (error) { raw.exec('ROLLBACK TO nested_claim; RELEASE nested_claim'); throw error }
+      }
       raw.exec('BEGIN IMMEDIATE')
       try { const result = fn(...args); raw.exec('COMMIT'); return result }
       catch (error) { raw.exec('ROLLBACK'); throw error }
